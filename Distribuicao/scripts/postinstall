@@ -1,0 +1,9 @@
+#!/bin/bash
+# Tira a quarentena herdada do download (a app é da Syntec, assinada) e abre a app para a pessoa que tem a sessão iniciada, logo a seguir à instalação.
+xattr -dr com.apple.quarantine "/Applications/Syntec Voice Assistant.app" 2>/dev/null || true
+USER_NAME=$(stat -f%Su /dev/console)
+USER_ID=$(id -u "$USER_NAME" 2>/dev/null)
+if [ -n "$USER_ID" ] && [ "$USER_NAME" != "root" ]; then
+  launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open "/Applications/Syntec Voice Assistant.app" || true
+fi
+exit 0

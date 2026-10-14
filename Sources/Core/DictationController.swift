@@ -1,0 +1,322 @@
+import AppKit
+import AVFoundation
+
+@MainActor
+final class DictationController: ObservableObject, HotkeyDelegate {
+    static let shared = DictationController()
+
+    enum Phase: Equatable {
+        case idle
+        case recording(DictationMode)
+        case processing(DictationMode)
+        case done(String)
+        case failed(String)
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published var level: Float = 0
+    @Published private(set) var lastResult: String = ""
+    @Published private(set) var lastTimings: String = ""
+
+    let hotkeys = HotkeyMonitor()
+    private let recorder = AudioRecorder()
+    private var context: DictationContext?
+    private var contextTask: Task<DictationContext, Never>?
+    private var recordStart = Date()
+    private var mode: DictationMode = .pushToTalk
+    private var resetTask: Task<Void, Never>?
+    // Transcrição por pedaços enquanto a pessoa fala.
+    private var chunkTimer: Timer?
+    private var chunkStart = 0
+    private var chunkTasks: [Task<String, Error>] = []
+    private var chunkFailed = false
+    private var chunkVocabulary: [String] = []
+
+    var isBusy: Bool { if case .processing = phase { return true }; return false }
+
+    private init() {
+        hotkeys.delegate = self
+        recorder.onLevel = { [weak self] l in
+            Task { @MainActor in self?.level = l }
+        }
+    }
+
+    func setPhaseForSnapshot(_ p: Phase) { phase = p }
+
+    // MARK: HotkeyDelegate
+
+    func hotkeyBegin(mode: DictationMode) {
+        // Ditado iniciado pela barra: o atalho serve para o terminar.
+        if case .recording = phase { finish(); return }
+        begin(mode: mode)
+    }
+    func hotkeySwitch(to mode: DictationMode) {
+        self.mode = mode
+        if case .recording = phase { phase = .recording(mode) }
+    }
+    func hotkeyEnd() { finish() }
+    func hotkeyCancel() { cancel() }
+
+    // MARK: Ciclo
+
+    func begin(mode: DictationMode) {
+        DiagLog.write("ditado: início (\(mode.rawValue))")
+        guard !isBusy else { DiagLog.write("ditado: ignorado, ainda a processar o anterior"); return }
+        resetTask?.cancel()
+        self.mode = mode
+        let s = Settings.shared
+        // O contexto lê-se no início: depois de colar, a caixa já teria mudado.
+        contextTask = Task.detached(priority: .userInitiated) {
+            ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
+        }
+        do {
+            try recorder.start()
+        } catch {
+            fail("Microfone: \(error.localizedDescription)")
+            hotkeys.reset()
+            return
+        }
+        recordStart = Date()
+        startChunking()
+        if (mode == .command ? s.commandProvider : s.cleanup) == .appleLocal { AppleLocalProcessor.prewarm() }
+        phase = .recording(mode)
+        Sounds.play(.start)
+        // Silencia depois do som de início, para ele ainda se ouvir.
+        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if case .recording = self.phase { SystemAudio.mute() } } }
+        OverlayController.shared.show()
+    }
+
+    func cancel() {
+        DiagLog.write("ditado: cancelado")
+        SystemAudio.restore()
+        stopChunking(discard: true)
+        _ = recorder.stop()
+        contextTask?.cancel()
+        hotkeys.reset()
+        phase = .idle
+        level = 0
+        OverlayController.shared.hide()
+    }
+
+    func finish() {
+        guard case .recording = phase else { return }
+        chunkTimer?.invalidate(); chunkTimer = nil
+        let samples = recorder.stop()
+        level = 0
+        hotkeys.reset()
+        SystemAudio.restore()
+        Sounds.play(.stop)
+        let audioSeconds = AudioUtils.duration(samples)
+        DiagLog.write(String(format: "ditado: fim, %.1f s de áudio, nível %.4f", audioSeconds, AudioUtils.rms(samples)))
+        guard audioSeconds >= 0.3 else { cancel(); return }
+        guard AudioUtils.rms(samples) > 0.002 else { fail("Não ouvi nada. Verifica o microfone."); return }
+        phase = .processing(mode)
+        let mode = self.mode
+        let tEnd = Date()
+        let pending = chunkTasks, start = chunkStart, failed = chunkFailed
+        chunkTasks = []; chunkStart = 0; chunkFailed = false
+        Task {
+            let ctx = await contextTask?.value
+            DiagLog.write(String(format: "tempo: espera pelo contexto %.2fs", Date().timeIntervalSince(tEnd)))
+            var pre: String? = nil
+            if !pending.isEmpty && !failed {
+                // Só falta transcrever o último pedaço; os anteriores já estão feitos ou a meio.
+                let tail = Array(samples[min(start, samples.count)...])
+                let tailTask = Task { try await self.transcribeChunk(tail) }
+                do {
+                    var parts: [String] = []
+                    for t in pending + [tailTask] { parts.append(try await t.value) }
+                    pre = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
+                    DiagLog.write(String(format: "tempo: %d pedaços, último pronto %.2fs depois de largar", pending.count + 1, Date().timeIntervalSince(tEnd)))
+                } catch {
+                    DiagLog.write("pedaços: falhou (\(error.localizedDescription)), a transcrever tudo de uma vez")
+                }
+            }
+            await runPipeline(samples: samples, mode: mode, context: ctx, audioSeconds: audioSeconds, pretranscribed: pre)
+        }
+    }
+
+    // MARK: Pipeline
+
+    struct PipelineResult { var raw = ""; var final = ""; var transcriptionEngine = ""; var processor = ""; var transcribeSeconds = 0.0; var totalSeconds = 0.0; var error: String? }
+
+    @discardableResult
+    func runPipeline(samples: [Float], mode: DictationMode, context: DictationContext?, audioSeconds: Double, dryRun: Bool = false, pretranscribed: String? = nil) async -> PipelineResult {
+        var result = PipelineResult()
+        let started = Date()
+        let s = Settings.shared
+        let store = DataStore.shared
+        let dict = TestOverrides.dictionary ?? store.dictionary().map { (term: $0.term, variants: $0.variants) }
+        let snippets = TestOverrides.snippets ?? store.snippets().map { (trigger: $0.trigger, expansion: $0.expansion) }
+        var vocabulary = dict.map(\.term)
+        if let ctx = context, s.useScreenContext { vocabulary += ctx.properNouns }
+
+        // 1. Transcrição
+        let (raw, engineName): (String, String)
+        do {
+            if let pretranscribed { (raw, engineName) = (pretranscribed, currentEngine().name + " (por pedaços)") }
+            else { (raw, engineName) = try await transcribe(samples: samples, vocabulary: vocabulary) }
+        } catch {
+            result.error = "Transcrição: \(error.localizedDescription)"; if !dryRun { fail(result.error!) }; return result
+        }
+        let tTranscribe = Date().timeIntervalSince(started)
+        let cleanedRaw = TranscriptCleaner.clean(raw)
+        guard !cleanedRaw.isEmpty else { result.error = "Não percebi nada."; if !dryRun { fail("Não percebi nada. Tenta outra vez.") }; return result }
+        result.raw = cleanedRaw; result.transcriptionEngine = engineName; result.transcribeSeconds = tTranscribe
+
+        // 2. Processamento
+        var final: String
+        var processorName = "regras locais"
+        if mode == .command {
+            var selection = context?.selectedText ?? ""
+            if selection.isEmpty, !dryRun, context?.isSecureField != true { selection = await TextInserter.copySelection() }
+            let system = Prompts.commandSystem
+            let user = Prompts.commandUser(instruction: cleanedRaw, selection: selection, context: context)
+            do {
+                let (out, name) = try await process(provider: s.commandProvider, system: system, user: user, command: true)
+                final = LocalRules.stripWrapping(out); processorName = name
+            } catch {
+                result.error = "Modo comando: \(error.localizedDescription)"; if !dryRun { fail(result.error!) }; return result
+            }
+        } else {
+            let (withMarkers, snippetMap) = LocalRules.extractSnippets(cleanedRaw, snippets: snippets)
+            let corrected = LocalRules.applyDictionary(LocalRules.removeFillers(withMarkers), entries: dict)
+            let onlySnippet = withMarkers.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)).range(of: "^\\[\\[SNIPPET_\\d+\\]\\]$", options: .regularExpression) != nil
+            if s.cleanup == .off || onlySnippet {
+                final = onlySnippet ? withMarkers.trimmingCharacters(in: .whitespacesAndNewlines) : LocalRules.basicCleanup(corrected)
+            } else {
+                let (system, user) = Prompts.cleanup(raw: corrected, context: s.useScreenContext ? context : nil, glossary: dict.map(\.term))
+                do {
+                    let (out, name) = try await process(provider: s.cleanup, system: system, user: user)
+                    final = LocalRules.stripWrapping(out); processorName = name
+                } catch {
+                    // Nunca perder o ditado: cola a transcrição com a limpeza mínima.
+                    final = LocalRules.basicCleanup(corrected)
+                    processorName = "regras locais (falhou: \(error.localizedDescription))"
+                }
+                final = LocalRules.applyDictionary(final, entries: dict)
+            }
+            final = LocalRules.capitalizeStart(final)
+            final = LocalRules.restoreSnippets(final, map: snippetMap)
+        }
+        let total = Date().timeIntervalSince(started)
+        lastTimings = String(format: "transcrição %.1fs, total %.1fs", tTranscribe, total)
+        result.final = final; result.processor = processorName; result.totalSeconds = total
+        if dryRun { return result }
+
+        // 3. Colar
+        let canPaste = context?.hasEditableFocus ?? true
+        TextInserter.paste(final, keepInClipboard: !canPaste)
+        lastResult = final
+        store.addHistory(HistoryEntry(appName: context?.appName ?? "", bundleID: context?.bundleID ?? "", mode: mode.rawValue,
+                                      rawText: cleanedRaw, finalText: final, transcriptionEngine: engineName,
+                                      cleanupEngine: processorName, audioSeconds: audioSeconds, processingSeconds: total))
+        DiagLog.write("ditado: colado (\(engineName) + \(processorName), \(String(format: "%.1f", total)) s)")
+        phase = .done(canPaste ? "Colado" : "Copiado para a área de transferência")
+        scheduleReset(after: canPaste ? 0.9 : 2.2)
+        return result
+    }
+
+    private func currentEngine() -> TranscriptionEngine {
+        switch Settings.shared.transcription {
+        case .local: return WhisperKitEngine()
+        case .openrouter: return OpenRouterTranscription()
+        case .openai, .groq: return OpenAICompatibleTranscription(provider: Settings.shared.transcription)
+        }
+    }
+
+    // MARK: Pedaços
+
+    private func startChunking() {
+        chunkStart = 0; chunkTasks = []; chunkFailed = false
+        let dict = TestOverrides.dictionary ?? DataStore.shared.dictionary().map { (term: $0.term, variants: $0.variants) }
+        chunkVocabulary = dict.map(\.term)
+        chunkTimer?.invalidate()
+        chunkTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.maybeCutChunk() }
+        }
+    }
+
+    private func stopChunking(discard: Bool) {
+        chunkTimer?.invalidate(); chunkTimer = nil
+        if discard { chunkTasks.forEach { $0.cancel() } }
+        chunkTasks = []; chunkStart = 0; chunkFailed = false
+    }
+
+    /// A cada ~10 s de fala, corta numa pausa e manda esse pedaço transcrever já.
+    private func maybeCutChunk() {
+        let rate = Int(AudioRecorder.sampleRate)
+        let total = recorder.sampleCount
+        guard total - chunkStart >= 10 * rate else { return }
+        let recent = recorder.slice(chunkStart..<total)
+        let forced = total - chunkStart >= 25 * rate
+        guard let cutRel = AudioUtils.quietCut(recent, searchLast: forced ? 3 : 2) ?? (forced ? recent.count : nil) else { return }
+        let piece = Array(recent[0..<cutRel])
+        chunkStart += cutRel
+        chunkTasks.append(Task { try await self.transcribeChunk(piece) })
+        DiagLog.write(String(format: "pedaços: enviado pedaço de %.1f s", Double(piece.count) / AudioRecorder.sampleRate))
+    }
+
+    private func transcribeChunk(_ samples: [Float]) async throws -> String {
+        guard AudioUtils.rms(samples) > 0.002 else { return "" }
+        let text = try await currentEngine().transcribe(samples: samples, language: Settings.shared.language, vocabulary: chunkVocabulary)
+        return TranscriptCleaner.clean(text)
+    }
+
+    private func transcribe(samples: [Float], vocabulary: [String]) async throws -> (String, String) {
+        let s = Settings.shared
+        let primary = currentEngine()
+        do {
+            return (try await primary.transcribe(samples: samples, language: s.language, vocabulary: vocabulary), primary.name)
+        } catch {
+            guard s.transcription.isCloud, s.fallbackToLocal, LocalWhisper.shared.isDownloaded(s.localModel) else { throw error }
+            let local = WhisperKitEngine()
+            return (try await local.transcribe(samples: samples, language: s.language, vocabulary: vocabulary), local.name + " (reserva)")
+        }
+    }
+
+    private func process(provider: CleanupProvider, system: String, user: String, command: Bool = false) async throws -> (String, String) {
+        guard let p = Processors.make(provider, command: command) else { throw EngineError("Escolhe um motor de IA nas definições.") }
+        do {
+            return (try await p.complete(system: system, user: user), p.name)
+        } catch {
+            guard provider.isCloud, Settings.shared.fallbackToLocal, AppleLocalProcessor.isAvailable else { throw error }
+            let local = AppleLocalProcessor()
+            return (try await local.complete(system: system, user: user), local.name + " (reserva)")
+        }
+    }
+
+    private func fail(_ message: String) {
+        SystemAudio.restore()
+        DiagLog.write("ditado: ERRO \(message)")
+        phase = .failed(message)
+        OverlayController.shared.show()
+        // Erros ficam mais tempo à vista (a HIG desaconselha avisos que somem depressa).
+        scheduleReset(after: 6)
+    }
+
+    private func scheduleReset(after seconds: Double) {
+        resetTask?.cancel()
+        resetTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            guard !Task.isCancelled else { return }
+            if case .recording = phase { return }
+            phase = .idle
+            OverlayController.shared.hide()
+        }
+    }
+}
+
+/// Usado só pelo modo de teste, para não tocar na base de dados real.
+enum TestOverrides {
+    static var dictionary: [(term: String, variants: [String])]?
+    static var snippets: [(trigger: String, expansion: String)]?
+}
+
+enum Sounds {
+    enum Kind { case start, stop }
+    static func play(_ k: Kind) {
+        guard Settings.shared.playSounds else { return }
+        NSSound(named: k == .start ? "Tink" : "Pop")?.play()
+    }
+}

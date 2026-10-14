@@ -1,0 +1,9 @@
+.build/
+build/
+*.xcuserstate
+xcuserdata/
+# Gerado pelo xcodegen a partir do project.yml (o build.sh gera-o)
+SyntecVoiceAssistant.xcodeproj/
+# Pacotes gerados pelo package.sh
+Distribuicao/*.pkg
+.DS_Store

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="pt-PT"><head><meta charset="utf-8"><title>Syntec Voice Assistant: instalar e ligar o OpenRouter</title>
+<style>
+@page { size: A4; margin: 18mm 18mm 16mm; }
+body { font: 11pt/1.5 -apple-system, "Helvetica Neue", sans-serif; color: #1d1d1f; }
+h1 { font-size: 20pt; margin: 0 0 4pt; }
+.sub { color: #6e6e73; margin: 0 0 16pt; }
+h2 { font-size: 13.5pt; margin: 18pt 0 6pt; }
+h2 span { display: inline-block; width: 22pt; height: 22pt; line-height: 22pt; text-align: center; border-radius: 11pt; background: #eb882e; color: #fff; font-size: 11pt; margin-right: 6pt; }
+li { margin: 3pt 0; }
+.nota { background: #f5f5f7; border-radius: 8pt; padding: 8pt 12pt; margin: 8pt 0; }
+code, .k { font-family: "SF Mono", Menlo, monospace; font-size: 10pt; background: #f0f0f2; padding: 1pt 4pt; border-radius: 4pt; }
+</style></head><body>
+<h1>Syntec Voice Assistant</h1>
+<p class="sub">Como instalar a app e ligar a tua chave do OpenRouter. Demora uns 5 minutos.</p>
+
+<div class="nota">Precisas de um Mac com processador Apple (M1 ou mais recente) e macOS 26 ou mais recente. A app já vem configurada como a do Nico (motores, modelos, instruções de limpeza e atalhos). Só falta a tua chave do OpenRouter.</div>
+
+<h2><span>1</span>Instalar</h2>
+<ol>
+<li>Faz duplo clique no ficheiro <b>Syntec Voice Assistant.pkg</b>.</li>
+<li>Se o Mac disser que não consegue verificar o programador, carrega em <b>Concluído</b>. Abre <b>Definições do Sistema &gt; Privacidade e segurança</b>, desce até ao fim e carrega em <b>Abrir mesmo assim</b> ao lado do nome do ficheiro. Confirma com a palavra-passe do Mac ou com o Touch ID. Isto só acontece uma vez.</li>
+<li>No instalador, carrega em <b>Continuar</b> e depois em <b>Instalar</b>.</li>
+<li>No fim, a app abre sozinha: aparece o "5" da Syntec na barra de cima do ecrã e uma barra pequena no lado direito do ecrã.</li>
+</ol>
+
+<h2><span>2</span>Dar as permissões</h2>
+<p>A app abre logo as Definições, na secção <b>Permissões</b>.</p>
+<ol>
+<li><b>Microfone:</b> carrega em <b>Autorizar microfone</b> e depois em <b>Permitir</b>.</li>
+<li><b>Acessibilidade:</b> carrega em <b>Autorizar acessibilidade</b>. Nas Definições do Sistema, liga o interruptor ao lado de <b>Syntec Voice Assistant</b>. É isto que deixa usar o atalho em qualquer app e colar o texto onde está o cursor.</li>
+<li>Volta à app. Quando aparecer "Autorizado" nas duas e "Atalho de teclado ativo", passa ao passo 3.</li>
+</ol>
+
+<h2><span>3</span>Criar a chave do OpenRouter</h2>
+<ol>
+<li>Vai a <b>openrouter.ai</b> e cria conta (ou entra) com <b>Sign in</b>.</li>
+<li>Põe créditos em <b>openrouter.ai/settings/credits</b> com <b>Add Credits</b>. 5 USD chegam para muito tempo: cada ditado custa cerca de 0,0005 USD, ou seja, 100 ditados custam cerca de 5 cêntimos.</li>
+<li>Cria a chave em <b>openrouter.ai/settings/keys</b> com <b>Create Key</b>. Dá-lhe um nome (por exemplo "Voice Assistant") e carrega em <b>Create</b>.</li>
+<li>Copia a chave que aparece. Começa por <span class="k">sk-or-v1-</span> e só é mostrada uma vez.</li>
+</ol>
+<div class="nota">A chave é como uma palavra-passe: não a envies a ninguém nem a ponhas em mensagens.</div>
+
+<h2><span>4</span>Colar a chave na app</h2>
+<ol>
+<li>Clica no "5" da barra de cima e escolhe <b>Definições…</b>.</li>
+<li>Na barra lateral, abre <b>Chaves de API</b>.</li>
+<li>No cartão <b>OpenRouter</b>, cola a chave no campo "Cola aqui a chave" e carrega em <b>Guardar</b>. Deve aparecer "Guardada".</li>
+</ol>
+<p>A chave fica guardada no Keychain do teu Mac. Não precisas de mexer em mais nada: os motores já estão escolhidos.</p>
+
+<h2><span>5</span>Experimentar</h2>
+<ol>
+<li>Põe o cursor num sítio onde se escreve (Notas, email, WhatsApp, Slack).</li>
+<li>Carrega uma vez na tecla <b>§</b> (por cima do Tab, à esquerda do 1), fala à vontade e carrega outra vez em <b>§</b>. O texto aparece escrito e limpo.</li>
+<li><b>Modo comando:</b> seleciona um texto, carrega em <b>Command + §</b>, diz o que queres (por exemplo "põe isto mais formal") e carrega outra vez. O texto selecionado é substituído.</li>
+<li><b>Esc</b> cancela um ditado.</li>
+</ol>
+
+<h2><span>6</span>Se alguma coisa não funcionar</h2>
+<ul>
+<li><b>Carregas em § e nada acontece:</b> confirma a Acessibilidade (passo 2). Se o teu teclado não tem a tecla §, abre <b>Definições &gt; Geral</b>, carrega em <b>Gravar…</b> no atalho Ditar e escolhe outra tecla.</li>
+<li><b>Aparece um erro sobre a chave:</b> confirma que colaste a chave inteira e que tens créditos no OpenRouter.</li>
+<li><b>O texto não cola:</b> a Acessibilidade tem de estar ligada. Se a ligaste há pouco, sai da app (clica no "5" e escolhe Sair) e volta a abri-la a partir das Aplicações.</li>
+<li><b>Ver o que ditaste hoje:</b> clica no "5" e escolhe <b>Histórico…</b>.</li>
+</ul>
+</body></html>

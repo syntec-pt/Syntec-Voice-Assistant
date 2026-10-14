@@ -1,0 +1,34 @@
+import AppKit
+
+// Modo de teste sem interface: SyntecVoiceAssistant --test-file audio.aiff [opções]
+if CommandLine.arguments.contains("--test-statusicon") {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        Task { @MainActor in exit(await StatusIconTests.run() ? 0 : 1) }
+    }
+    NSApplication.shared.run()
+} else if CommandLine.arguments.contains("--print-settings") {
+    SettingsDump.run()
+    exit(0)
+} else if CommandLine.arguments.contains("--test-hotkeys") {
+    let ok = MainActor.assumeIsolated { HotkeyTests.run() }
+    exit(ok ? 0 : 1)
+} else if let i = CommandLine.arguments.firstIndex(of: "--snapshots"), i + 1 < CommandLine.arguments.count {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        Task { @MainActor in await Snapshots.render(to: dir); exit(0) }
+    }
+    NSApplication.shared.run()
+} else if CommandLine.arguments.contains("--test-file") {
+    TestRunner.start()
+    RunLoop.main.run()
+} else {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
