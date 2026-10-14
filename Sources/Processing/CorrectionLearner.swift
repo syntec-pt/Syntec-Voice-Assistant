@@ -210,11 +210,11 @@ final class CorrectionLearner {
 
     // MARK: Estilo
 
-    static let styleKey = "styleExamples"
+    nonisolated static let styleKey = "styleExamples"
 
     /// Guarda as últimas correções feitas a textos colados (antes -> depois), para a IA da limpeza
     /// seguir o gosto da pessoa: pontuação, palavras que prefere, como organiza listas.
-    static func keepStyleExample(before: String, after: String) {
+    nonisolated static func keepStyleExample(before: String, after: String) {
         let a = before.trimmingCharacters(in: .whitespacesAndNewlines), b = after.trimmingCharacters(in: .whitespacesAndNewlines)
         guard a != b, words(a).count >= 4, !b.isEmpty, a.count <= 1500,
               Double(b.count) > 0.5 * Double(a.count), Double(b.count) < 2 * Double(a.count) else { return }
@@ -225,7 +225,7 @@ final class CorrectionLearner {
         DiagLog.write("estilo: guardado um exemplo de correção (\(list.suffix(6).count) no total)")
     }
 
-    static var styleExamples: [(before: String, after: String)] {
+    nonisolated static var styleExamples: [(before: String, after: String)] {
         (UserDefaults.standard.array(forKey: styleKey) as? [[String]] ?? []).compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
     }
 
