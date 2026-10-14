@@ -15,6 +15,8 @@ final class CorrectionLearner {
     private var pasted = ""
     private var anchorBefore = ""
     private var anchorAfter = ""
+    /// Posição (UTF-16) à volta da qual se lê a caixa, quando ela não devolve o texto todo.
+    private var windowCenter = 0
     private var lastEdited: String?
     private var changedAt = Date()
     private var startedAt = Date()
@@ -39,16 +41,17 @@ final class CorrectionLearner {
             guard let self else { return }
             guard let focused: AXUIElement = Self.attr(appEl, kAXFocusedUIElementAttribute),
                   (Self.attr(focused, kAXSubroleAttribute) as String?) != (kAXSecureTextFieldSubrole as String),
-                  let value: String = Self.attr(focused, kAXValueAttribute), value.utf16.count < 250_000 else {
+                  let read = Self.readAround(focused, center: nil, span: text.utf16.count) else {
                 DiagLog.write("aprender: não consegui ler a caixa em \(app.localizedName ?? "?")")
                 return
             }
-            let ns = value as NSString
-            let r = ns.range(of: text, options: .backwards)
+            let ns = read.text as NSString
+            let r = ns.range(of: Self.norm(text), options: .backwards)
             guard r.location != NSNotFound else {
-                DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\(ns.length) caracteres lidos)")
+                DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\(ns.length) caracteres lidos a partir de \(read.offset))")
                 return
             }
+            self.windowCenter = read.offset + r.location + r.length
             DiagLog.write("aprender: a observar a caixa em \(app.localizedName ?? "?")")
             let b = max(0, r.location - self.anchorLength)
             self.anchorBefore = ns.substring(with: NSRange(location: b, length: r.location - b))
@@ -56,7 +59,7 @@ final class CorrectionLearner {
             self.anchorAfter = ns.substring(with: NSRange(location: a, length: min(self.anchorLength, ns.length - a)))
             self.element = focused
             self.pid = app.processIdentifier
-            self.pasted = text
+            self.pasted = Self.norm(text)
             self.lastEdited = nil
             self.saved = [:]
             self.startedAt = Date()
@@ -88,8 +91,8 @@ final class CorrectionLearner {
         if Date().timeIntervalSince(startedAt) > watchSeconds { return finish() }
         // A pessoa mudou de app: o que estava a corrigir já está corrigido.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return finish() }
-        guard let value: String = Self.attr(el, kAXValueAttribute) else { return finish() }
-        let ns = value as NSString
+        guard let read = Self.readAround(el, center: windowCenter, span: pasted.utf16.count) else { return finish() }
+        let ns = read.text as NSString
         var start = 0
         if !anchorBefore.isEmpty {
             let r = ns.range(of: anchorBefore)
@@ -229,6 +232,32 @@ final class CorrectionLearner {
         }
         try? ctx.save()
     }
+
+    /// Texto da caixa. Se a app não devolver o texto todo no AXValue (a do Claude, feita em Chromium, corta
+    /// aos 1000 caracteres), pede só o pedaço à volta do cursor ou do sítio onde se colou.
+    private static func readAround(_ el: AXUIElement, center: Int?, span: Int) -> (text: String, offset: Int)? {
+        let value: String? = attr(el, kAXValueAttribute)
+        let total = (attr(el, kAXNumberOfCharactersAttribute) as NSNumber?)?.intValue
+        if let v = value, total == nil || v.utf16.count >= total! {
+            return v.utf16.count < 250_000 ? (norm(v), 0) : nil
+        }
+        guard let total else { return nil }
+        var caret = total
+        if center == nil, let rv: AXValue = attr(el, kAXSelectedTextRangeAttribute) {
+            var r = CFRange(); if AXValueGetValue(rv, .cfRange, &r) { caret = r.location }
+        }
+        let c = center ?? caret
+        let lo = max(0, c - span - 1500)
+        var range = CFRange(location: lo, length: min(total - lo, span + 3000))
+        guard range.length > 0, let rv = AXValueCreate(.cfRange, &range) else { return nil }
+        var out: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(el, kAXStringForRangeParameterizedAttribute as CFString, rv, &out) == .success,
+              let str = out as? String else { return nil }
+        return (norm(str), lo)
+    }
+
+    /// Espaços não separáveis (que alguns editores põem) contam como espaços normais.
+    nonisolated static func norm(_ s: String) -> String { s.replacingOccurrences(of: "\u{00A0}", with: " ") }
 
     private static func attr<T>(_ el: AXUIElement, _ name: String) -> T? {
         var v: CFTypeRef?
