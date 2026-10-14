@@ -164,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(item("Definições…", #selector(openSettingsAction), ","))
         menu.addItem(item("Histórico…", #selector(openHistory)))
+        menu.addItem(item("Áudios…", #selector(openAudios)))
         menu.addItem(item("Sobre o Syntec Voice Assistant", #selector(showAbout)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Sair do Syntec Voice Assistant", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -237,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettingsAction() { openSettings() }
     @objc private func openNotes() { NotesWindow.shared.show() }
     @objc private func openHistory() { SettingsNavigation.shared.section = .history; openSettings() }
+    @objc private func openAudios() { SettingsNavigation.shared.section = .audios; openSettings() }
 
     func openSettings() {
         if settingsWindow == nil {

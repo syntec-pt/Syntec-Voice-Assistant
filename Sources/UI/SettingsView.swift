@@ -6,7 +6,7 @@ import ServiceManagement
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "Geral", engines = "Motores", keys = "Chaves de API", context = "Contexto e estilo",
-         dictionary = "Dicionário", snippets = "Snippets", history = "Histórico", permissions = "Permissões"
+         dictionary = "Dicionário", snippets = "Snippets", history = "Histórico", audios = "Áudios", permissions = "Permissões"
     var id: String { rawValue }
 }
 
@@ -33,6 +33,7 @@ struct SettingsView: View {
                     case .dictionary: DictionaryPane()
                     case .snippets: SnippetsPane()
                     case .history: HistoryPane()
+                    case .audios: AudiosPane()
                     case .permissions: PermissionsPane()
                     }
                 }
@@ -62,7 +63,7 @@ struct SySidebar: View {
 
     private let groups: [(String, [SettingsSection])] = [
         ("Ditado", [.general, .engines, .context]),
-        ("Conteúdo", [.dictionary, .snippets, .history]),
+        ("Conteúdo", [.dictionary, .snippets, .history, .audios]),
         ("Sistema", [.keys, .permissions]),
     ]
 
@@ -621,9 +622,7 @@ struct HistoryPane: View {
             Toggle("Guardar histórico", isOn: $s.keepHistory)
             Stepper("Apagar ao fim de \(s.historyRetentionDays) dias", value: $s.historyRetentionDays, in: 1...365)
             Button("Apagar todo o histórico", role: .destructive) { DataStore.shared.clearHistory(); page = 0 }
-            Toggle("Guardar o áudio dos ditados (para ouvir ou descarregar)", isOn: $s.keepAudio)
-            Stepper("Apagar os áudios ao fim de \(s.audioRetentionHours) h", value: $s.audioRetentionHours, in: 1...168)
-            Button("Abrir a pasta dos áudios") { NSWorkspace.shared.open(AudioArchive.folder) }
+
         }
     }
 }
@@ -649,6 +648,66 @@ private struct Stat: View {
             Text(label).font(.sy(11)).foregroundStyle(Sy.t3)
             Text(value).font(.sy(15, .semibold)).monospacedDigit()
         }
+    }
+}
+
+// MARK: Áudios
+
+/// Todos os áudios guardados (últimas 24 h por omissão), com o texto que saiu de cada um.
+struct AudiosPane: View {
+    @ObservedObject var s = Settings.shared
+    @Query(sort: \HistoryEntry.date, order: .reverse) private var items: [HistoryEntry]
+    @State private var files: [URL] = []
+    @State private var playing = ""
+
+    var body: some View {
+        PaneHeader(title: "Áudios", subtitle: "O que disseste, guardado só neste Mac e apagado ao fim de \(s.audioRetentionHours) h. Serve para ouvir ou descarregar quando um ditado sai mal.")
+        Card(title: "\(files.count) ÁUDIOS") {
+            if files.isEmpty {
+                Text(s.keepAudio ? "Ainda não há áudios. O próximo ditado aparece aqui." : "A gravação de áudio está desligada.")
+                    .foregroundStyle(Sy.t3).font(.sy(12.5))
+            }
+            ForEach(files, id: \.self) { u in
+                let name = u.lastPathComponent
+                let entry = items.first { $0.audioFile == name }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(Self.when(u)).font(.sy(12)).foregroundStyle(Sy.t3)
+                        if let e = entry, !e.appName.isEmpty { Text(e.appName).font(.sy(12)).foregroundStyle(Sy.t3) }
+                        if let e = entry { Text(String(format: "%.0f s", e.audioSeconds)).font(.sy(12)).foregroundStyle(Sy.t3) }
+                        Spacer()
+                        Button(playing == name ? "Parar" : "Ouvir") { AudioArchive.togglePlay(name); playing = AudioArchive.playing }
+                            .buttonStyle(.borderless)
+                        Button("Descarregar…") { AudioArchive.saveCopy(name) }.buttonStyle(.borderless)
+                    }
+                    if let e = entry {
+                        Text(e.finalText.isEmpty ? e.cleanupEngine : e.finalText).font(.sy(12.5)).lineLimit(2)
+                            .foregroundStyle(e.finalText.isEmpty ? Sy.t3 : Sy.t1)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        Card(title: "DEFINIÇÕES") {
+            Toggle("Guardar o áudio dos ditados", isOn: $s.keepAudio)
+            Stepper("Apagar os áudios ao fim de \(s.audioRetentionHours) h", value: $s.audioRetentionHours, in: 1...168)
+            Button("Abrir a pasta dos áudios") { NSWorkspace.shared.open(AudioArchive.folder) }
+        }
+        .onAppear(perform: reload)
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in reload() }
+    }
+
+    private func reload() {
+        let fm = FileManager.default
+        files = ((try? fm.contentsOfDirectory(at: AudioArchive.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
+            .filter { ["m4a", "wav"].contains($0.pathExtension) }
+            .sorted { (Self.date($0) ?? .distantPast) > (Self.date($1) ?? .distantPast) }
+    }
+
+    private static func date(_ u: URL) -> Date? { try? u.resourceValues(forKeys: [.creationDateKey]).creationDate }
+    private static func when(_ u: URL) -> String {
+        guard let d = date(u) else { return "" }
+        return d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened)
     }
 }
 
