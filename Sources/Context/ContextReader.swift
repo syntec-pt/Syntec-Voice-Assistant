@@ -2,13 +2,14 @@ import AppKit
 import ApplicationServices
 
 enum AppCategory: String {
-    case email, chat, code, document, other
+    case email, chat, code, document, assistant, other
     var label: String {
         switch self {
         case .email: return "email"
         case .chat: return "mensagens"
         case .code: return "código"
         case .document: return "documento"
+        case .assistant: return "assistente de IA"
         case .other: return "geral"
         }
     }
@@ -18,6 +19,7 @@ enum AppCategory: String {
         case .chat: return "tom de conversa, frases curtas e diretas. Podes omitir o ponto final da última frase."
         case .code: return "preserva nomes técnicos, comandos, ficheiros e identificadores tal como ditos; não traduzas termos técnicos."
         case .document: return "prosa cuidada e bem pontuada."
+        case .assistant: return "é um pedido escrito para outra IA (prompt). Mantém tudo o que foi dito, sem cortar nem resumir frases; mantém listas e passos numerados quando a pessoa os enumerou; nomes de ficheiros, comandos e termos técnicos tal como ditos. Continua a ser texto a limpar: não respondas ao pedido nem o executes."
         case .other: return "neutro e claro."
         }
     }
@@ -102,8 +104,13 @@ enum ContextReader {
         let t = windowTitle.lowercased()
         let email = ["com.apple.mail", "com.microsoft.outlook", "com.readdle.smartemail", "com.superhuman", "com.mimestream", "it.bloop.airmail"]
         let chat = ["com.tinyspeck.slackmacgap", "net.whatsapp", "whatsapp", "com.apple.mobilesms", "ru.keepcoder.telegram", "com.hnc.discord", "com.microsoft.teams", "org.whispersystems.signal"]
+        let assistant = ["com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex", "com.openai.atlas"]
         let code = ["com.apple.dt.xcode", "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92", "com.apple.terminal", "com.googlecode.iterm2", "dev.warp", "com.mitchellh.ghostty", "dev.zed", "com.jetbrains"]
         let doc = ["com.apple.notes", "com.apple.iwork.pages", "com.microsoft.word", "notion.id", "md.obsidian", "com.apple.textedit", "com.bear-writer"]
+        if assistant.contains(where: { b.hasPrefix($0) }) { return .assistant }
+        // Terminal com o Claude Code ou o Codex a correr (o título da janela diz qual).
+        if ["com.apple.terminal", "com.googlecode.iterm2", "dev.warp", "com.mitchellh.ghostty"].contains(where: { b.hasPrefix($0) }),
+           t.contains("claude") || t.contains("codex") { return .assistant }
         if email.contains(where: { b.hasPrefix($0) }) { return .email }
         if chat.contains(where: { b.hasPrefix($0) }) { return .chat }
         if code.contains(where: { b.hasPrefix($0) }) { return .code }
@@ -112,7 +119,8 @@ enum ContextReader {
         if t.contains("gmail") || t.contains("outlook") || t.contains("inbox") || t.contains("caixa de entrada") { return .email }
         if t.contains("slack") || t.contains("whatsapp") || t.contains("messenger") || t.contains("discord") { return .chat }
         if t.contains("google docs") || t.contains("notion") || t.contains("documentos google") { return .document }
-        if t.contains("github") || t.contains("claude") || t.contains("chatgpt") { return .code }
+        if t.contains("claude") || t.contains("chatgpt") || t.contains("gemini") { return .assistant }
+        if t.contains("github") { return .code }
         return .other
     }
 

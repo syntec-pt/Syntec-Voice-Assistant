@@ -26,6 +26,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private var mode: DictationMode = .pushToTalk
     private var resetTask: Task<Void, Never>?
     private var pipelineTask: Task<Void, Never>?
+    /// Áudio do último ditado que falhou, para "Tentar outra vez" sem voltar a falar.
+    private(set) var failedAudio: (samples: [Float], mode: DictationMode, seconds: Double)?
+    var canRetry: Bool { failedAudio != nil }
     // Transcrição por pedaços enquanto a pessoa fala.
     private var chunkTimer: Timer?
     private var chunkStart = 0
@@ -79,6 +82,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             return
         }
         recordStart = Date()
+        CostMeter.shared.reset()
         startChunking()
         if (mode == .command ? s.commandProvider : s.cleanup) == .appleLocal { AppleLocalProcessor.prewarm() }
         phase = .recording(mode)
@@ -150,6 +154,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let started = Date()
         let s = Settings.shared
         let store = DataStore.shared
+        if pretranscribed == nil, !dryRun { CostMeter.shared.reset() }
         let dict = TestOverrides.dictionary ?? store.dictionary().map { (term: $0.term, variants: $0.variants) }
         let snippets = TestOverrides.snippets ?? store.snippets().map { (trigger: $0.trigger, expansion: $0.expansion) }
         var vocabulary = dict.map(\.term)
@@ -161,7 +166,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             if let pretranscribed { (raw, engineName) = (pretranscribed, currentEngine().name + " (por pedaços)") }
             else { (raw, engineName) = try await transcribe(samples: samples, vocabulary: vocabulary) }
         } catch {
-            result.error = "Transcrição: \(error.localizedDescription)"; if !dryRun { fail(result.error!) }; return result
+            result.error = "Transcrição: \(error.localizedDescription)"
+            if !dryRun { failedAudio = (samples, mode, audioSeconds); fail(result.error!) }
+            return result
         }
         let tTranscribe = Date().timeIntervalSince(started)
         let cleanedRaw = TranscriptCleaner.clean(raw)
@@ -180,7 +187,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                 let (out, name) = try await process(provider: s.commandProvider, system: system, user: user, command: true)
                 final = LocalRules.stripWrapping(out); processorName = name
             } catch {
-                result.error = "Modo comando: \(error.localizedDescription)"; if !dryRun { fail(result.error!) }; return result
+                result.error = "Modo comando: \(error.localizedDescription)"
+                if !dryRun { failedAudio = (samples, mode, audioSeconds); fail(result.error!) }
+                return result
             }
         } else {
             let (withMarkers, snippetMap) = LocalRules.extractSnippets(cleanedRaw, snippets: snippets)
@@ -218,7 +227,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         lastResult = final
         store.addHistory(HistoryEntry(appName: context?.appName ?? "", bundleID: context?.bundleID ?? "", mode: mode.rawValue,
                                       rawText: cleanedRaw, finalText: final, transcriptionEngine: engineName,
-                                      cleanupEngine: processorName, audioSeconds: audioSeconds, processingSeconds: total))
+                                      cleanupEngine: processorName, audioSeconds: audioSeconds, processingSeconds: total,
+                                      transcribeSeconds: tTranscribe, costUSD: CostMeter.shared.value))
+        failedAudio = nil
         if canPaste, mode != .command { CorrectionLearner.shared.watch(pasted: final) }
         DiagLog.write("ditado: colado (\(engineName) + \(processorName), \(String(format: "%.1f", total)) s)")
         phase = .done(canPaste ? "Colado" : "Copiado para a área de transferência")
@@ -295,6 +306,23 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             guard provider.isCloud, Settings.shared.fallbackToLocal, AppleLocalProcessor.isAvailable else { throw error }
             let local = AppleLocalProcessor()
             return (try await local.complete(system: system, user: user), local.name + " (reserva)")
+        }
+    }
+
+    /// Volta a processar o áudio do último ditado que falhou, no sítio onde o cursor está agora.
+    func retryLast() {
+        guard let f = failedAudio, !isBusy else { return }
+        if case .recording = phase { return }
+        resetTask?.cancel()
+        DiagLog.write("ditado: a tentar outra vez (\(String(format: "%.1f", f.seconds)) s de áudio)")
+        phase = .processing(f.mode)
+        OverlayController.shared.show()
+        let s = Settings.shared
+        pipelineTask = Task {
+            let ctx = await Task.detached(priority: .userInitiated) {
+                ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
+            }.value
+            await runPipeline(samples: f.samples, mode: f.mode, context: ctx, audioSeconds: f.seconds)
         }
     }
 

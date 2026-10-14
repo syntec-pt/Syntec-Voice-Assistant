@@ -564,6 +564,18 @@ struct HistoryPane: View {
         let slice = all.dropFirst(current * pageSize).prefix(pageSize)
 
         PaneHeader(title: "Histórico", subtitle: "Os ditados de hoje. Fica só neste Mac e o áudio nunca é guardado.")
+        Card(title: "GASTO E TEMPOS") {
+            let month = items.filter { Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
+            let withTimes = all.filter { $0.transcribeSeconds > 0 }
+            HStack(spacing: 24) {
+                Stat(label: "Gasto hoje", value: Self.usd(all.reduce(0) { $0 + $1.costUSD }))
+                Stat(label: "Gasto este mês", value: Self.usd(month.reduce(0) { $0 + $1.costUSD }))
+                Stat(label: "Mediana total", value: Self.secs(Self.median(all.map(\.processingSeconds))))
+                Stat(label: "Mediana transcrição", value: Self.secs(Self.median(withTimes.map(\.transcribeSeconds))))
+            }
+            Text("Custo devolvido pelo OpenRouter em cada pedido. Os ditados antigos, de antes desta versão, contam 0.")
+                .font(.sy(11)).foregroundStyle(Sy.t4)
+        }
         Card(title: "HOJE") {
             if all.isEmpty { Text("Ainda não ditaste nada hoje.").foregroundStyle(Sy.t3).font(.sy(12.5)) }
             ForEach(Array(slice)) { it in
@@ -577,7 +589,7 @@ struct HistoryPane: View {
                         }.buttonStyle(.borderless)
                     }
                     Text(it.finalText).font(.sy(13)).textSelection(.enabled)
-                    Text("\(it.transcriptionEngine) · \(it.cleanupEngine) · \(String(format: "%.1f s", it.processingSeconds))")
+                    Text("\(it.transcriptionEngine) · \(it.cleanupEngine) · " + (it.transcribeSeconds > 0 ? "transcrição \(Self.secs(it.transcribeSeconds)), " : "") + "total \(Self.secs(it.processingSeconds))" + (it.costUSD > 0 ? " · \(Self.usd(it.costUSD))" : ""))
                         .font(.sy(10.5)).foregroundStyle(Sy.t4)
                 }
                 .padding(.vertical, 4)
@@ -596,6 +608,30 @@ struct HistoryPane: View {
             Toggle("Guardar histórico", isOn: $s.keepHistory)
             Stepper("Apagar ao fim de \(s.historyRetentionDays) dias", value: $s.historyRetentionDays, in: 1...365)
             Button("Apagar todo o histórico", role: .destructive) { DataStore.shared.clearHistory(); page = 0 }
+        }
+    }
+}
+
+extension HistoryPane {
+    static func median(_ v: [Double]) -> Double {
+        let s = v.filter { $0 > 0 }.sorted()
+        guard !s.isEmpty else { return 0 }
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+    }
+    static func secs(_ v: Double) -> String { v > 0 ? String(format: "%.1f s", v).replacingOccurrences(of: ".", with: ",") : "sem dados" }
+    static func usd(_ v: Double) -> String {
+        let f = v >= 0.01 ? "%.2f $" : "%.4f $"
+        return String(format: f, v).replacingOccurrences(of: ".", with: ",")
+    }
+}
+
+private struct Stat: View {
+    let label: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.sy(11)).foregroundStyle(Sy.t3)
+            Text(value).font(.sy(15, .semibold)).monospacedDigit()
         }
     }
 }

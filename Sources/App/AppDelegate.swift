@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Mostrar notas", #selector(openNotes)))
         let copy = item("Copiar último ditado", controller.lastResult.isEmpty ? nil : #selector(copyLast))
         menu.addItem(copy) // desativado (não escondido) quando ainda não há ditado
+        if controller.canRetry { menu.addItem(item("Tentar outra vez o ditado que falhou", #selector(retryLast))) }
         menu.addItem(.separator())
 
         let engines = NSMenuItem(title: "Motores", action: nil, keyEquivalent: "")
@@ -212,6 +213,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         OverlayController.shared.position()
         OverlayController.shared.applyVisibilitySetting()
     }
+    @objc private func retryLast() { controller.retryLast() }
+
     @objc private func copyLast() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(controller.lastResult, forType: .string)

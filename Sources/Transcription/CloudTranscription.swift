@@ -109,6 +109,7 @@ struct OpenRouterTranscription: TranscriptionEngine {
         guard status == 200 else {
             throw EngineError("OpenRouter devolveu \(status): \(String(data: data, encoding: .utf8)?.prefix(300) ?? "")")
         }
+        CostMeter.shared.add(json: data)
         struct R: Decodable { let text: String }
         return try JSONDecoder().decode(R.self, from: data).text
     }

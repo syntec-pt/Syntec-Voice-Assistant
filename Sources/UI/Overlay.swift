@@ -155,7 +155,7 @@ struct FlowBar: View {
     }
 
     private var messageWidth: CGFloat {
-        if case .failed(let m) = controller.phase { return min(500, CGFloat(m.count) * 6.6 + 60) }
+        if case .failed(let m) = controller.phase { return min(500, CGFloat(m.count) * 6.6 + 60) + (controller.canRetry ? 130 : 0) }
         if case .done(let m) = controller.phase, m.count > 14 { return min(420, CGFloat(m.count) * 6.6 + 60) }
         return 130
     }
@@ -239,6 +239,9 @@ struct FlowBar: View {
                 Circle().fill(isFailure ? Sy.Night.mau : Sy.Night.bom).frame(width: 7, height: 7)
                     .accessibilityHidden(true)
                 Text(messageText).font(.sy(12.5, .medium)).foregroundStyle(Sy.Night.t1).lineLimit(1)
+                if isFailure && controller.canRetry {
+                    BarButton("Tentar outra vez") { controller.retryLast() }
+                }
             }
             .padding(.horizontal, 14)
         }

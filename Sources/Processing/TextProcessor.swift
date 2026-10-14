@@ -94,6 +94,22 @@ struct OpenRouterProcessor: TextProcessor {
     }
 }
 
+/// Soma o custo (USD) que o OpenRouter devolve em cada pedido do ditado em curso.
+final class CostMeter: @unchecked Sendable {
+    static let shared = CostMeter()
+    private let lock = NSLock()
+    private var total = 0.0
+    func reset() { lock.lock(); total = 0; lock.unlock() }
+    func add(_ v: Double?) { guard let v, v > 0 else { return }; lock.lock(); total += v; lock.unlock() }
+    var value: Double { lock.lock(); defer { lock.unlock() }; return total }
+    /// Lê `usage.cost` de uma resposta JSON do OpenRouter.
+    func add(json data: Data) {
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let u = o["usage"] as? [String: Any] else { return }
+        add((u["cost"] as? NSNumber)?.doubleValue)
+    }
+}
+
 enum OpenRouter {
     static func chat(model: String, messages: [[String: Any]], maxTokens: Int = 4000, provider: String? = nil) async throws -> String {
         guard let key = Keychain.get(.openrouter) else { throw EngineError("Falta a chave do OpenRouter.") }
@@ -114,6 +130,7 @@ enum OpenRouter {
         guard status == 200 else {
             throw EngineError("OpenRouter devolveu \(status): \(String(data: data, encoding: .utf8)?.prefix(300) ?? "")")
         }
+        CostMeter.shared.add(json: data)
         struct R: Decodable { struct C: Decodable { struct M: Decodable { let content: String? }; let message: M }; let choices: [C] }
         let text = try JSONDecoder().decode(R.self, from: data).choices.first?.message.content ?? ""
         guard !text.isEmpty else { throw EngineError("O OpenRouter não devolveu texto.") }

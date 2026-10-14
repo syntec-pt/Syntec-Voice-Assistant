@@ -12,13 +12,18 @@ import SwiftData
     var cleanupEngine: String
     var audioSeconds: Double
     var processingSeconds: Double
+    // Campos com valor por omissão: a migração leve do SwiftData preenche-os nos registos antigos.
+    var transcribeSeconds: Double = 0
+    var costUSD: Double = 0
 
     init(date: Date = .now, appName: String, bundleID: String, mode: String, rawText: String, finalText: String,
-         transcriptionEngine: String, cleanupEngine: String, audioSeconds: Double, processingSeconds: Double) {
+         transcriptionEngine: String, cleanupEngine: String, audioSeconds: Double, processingSeconds: Double,
+         transcribeSeconds: Double = 0, costUSD: Double = 0) {
         self.date = date; self.appName = appName; self.bundleID = bundleID; self.mode = mode
         self.rawText = rawText; self.finalText = finalText
         self.transcriptionEngine = transcriptionEngine; self.cleanupEngine = cleanupEngine
         self.audioSeconds = audioSeconds; self.processingSeconds = processingSeconds
+        self.transcribeSeconds = transcribeSeconds; self.costUSD = costUSD
     }
 }
 
