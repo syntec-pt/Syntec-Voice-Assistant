@@ -62,6 +62,24 @@ enum LocalRules {
         return t
     }
 
+    /// Palavras quase iguais a um termo comprido do dicionário ("Arquivandos" -> "Arquivandus").
+    /// Só para termos de uma palavra com 6 letras ou mais, onde uma letra trocada é quase sempre erro de transcrição.
+    static func applyFuzzyTerms(_ text: String, terms: [String]) -> String {
+        let long = terms.filter { $0.count >= 6 && !$0.contains(" ") }
+        guard !long.isEmpty else { return text }
+        var t = text
+        let words = Set(CorrectionLearner.words(text).filter { $0.count >= 6 })
+        for w in words {
+            let fw = CorrectionLearner.fold(w)
+            guard !long.contains(where: { CorrectionLearner.fold($0) == fw }),
+                  let best = long.max(by: { CorrectionLearner.similarity(fw, CorrectionLearner.fold($0)) < CorrectionLearner.similarity(fw, CorrectionLearner.fold($1)) }),
+                  CorrectionLearner.similarity(fw, CorrectionLearner.fold(best)) >= 0.85 else { continue }
+            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: w) + "(?![\\p{L}\\p{N}])"
+            t = t.replacingOccurrences(of: pattern, with: NSRegularExpression.escapedTemplate(for: best), options: .regularExpression)
+        }
+        return t
+    }
+
     /// Substitui gatilhos de snippets por marcadores [[SNIPPET_n]] antes da IA.
     static func extractSnippets(_ text: String, snippets: [(trigger: String, expansion: String)]) -> (String, [String: String]) {
         var t = text

@@ -190,7 +190,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                 final = onlySnippet ? withMarkers.trimmingCharacters(in: .whitespacesAndNewlines) : LocalRules.basicCleanup(corrected)
             } else if corrected.split(whereSeparator: \.isWhitespace).count <= Self.shortDictationWords {
                 // Ditado curto ("ok", "obrigado"): a IA não acrescenta nada e custa cerca de 1 s.
-                final = LocalRules.basicCleanup(corrected)
+                final = LocalRules.basicCleanup(LocalRules.applyFuzzyTerms(corrected, terms: dict.map(\.term)))
             } else {
                 let (system, user) = Prompts.cleanup(raw: corrected, context: s.useScreenContext ? context : nil, glossary: dict.map(\.term))
                 do {
@@ -296,6 +296,14 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             let local = AppleLocalProcessor()
             return (try await local.complete(system: system, user: user), local.name + " (reserva)")
         }
+    }
+
+    /// Aviso curto na barra (ex.: palavra aprendida), só quando não está a gravar nem a processar.
+    func notify(_ message: String) {
+        guard case .idle = phase else { return }
+        phase = .done(message)
+        OverlayController.shared.show()
+        scheduleReset(after: 2.5)
     }
 
     private func fail(_ message: String) {

@@ -156,6 +156,7 @@ struct FlowBar: View {
 
     private var messageWidth: CGFloat {
         if case .failed(let m) = controller.phase { return min(500, CGFloat(m.count) * 6.6 + 60) }
+        if case .done(let m) = controller.phase, m.count > 14 { return min(420, CGFloat(m.count) * 6.6 + 60) }
         return 130
     }
 

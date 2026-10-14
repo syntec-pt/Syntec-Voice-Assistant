@@ -30,19 +30,26 @@ final class CorrectionLearner {
     /// Chamado logo depois de colar.
     func watch(pasted text: String) {
         finish()
-        guard Settings.shared.learnFromCorrections, text.split(whereSeparator: \.isWhitespace).count >= 2,
+        guard Settings.shared.learnFromCorrections, !text.isEmpty,
               let app = NSWorkspace.shared.frontmostApplication else { return }
         let appEl = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(appEl, 0.25)
         // O Cmd+V sintético demora um instante a chegar à app: espera antes de ler a caixa.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self,
-                  let focused: AXUIElement = Self.attr(appEl, kAXFocusedUIElementAttribute),
+            guard let self else { return }
+            guard let focused: AXUIElement = Self.attr(appEl, kAXFocusedUIElementAttribute),
                   (Self.attr(focused, kAXSubroleAttribute) as String?) != (kAXSecureTextFieldSubrole as String),
-                  let value: String = Self.attr(focused, kAXValueAttribute), value.utf16.count < 250_000 else { return }
+                  let value: String = Self.attr(focused, kAXValueAttribute), value.utf16.count < 250_000 else {
+                DiagLog.write("aprender: não consegui ler a caixa em \(app.localizedName ?? "?")")
+                return
+            }
             let ns = value as NSString
             let r = ns.range(of: text, options: .backwards)
-            guard r.location != NSNotFound else { return }
+            guard r.location != NSNotFound else {
+                DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\(ns.length) caracteres lidos)")
+                return
+            }
+            DiagLog.write("aprender: a observar a caixa em \(app.localizedName ?? "?")")
             let b = max(0, r.location - self.anchorLength)
             self.anchorBefore = ns.substring(with: NSRange(location: b, length: r.location - b))
             let a = r.location + r.length
@@ -69,10 +76,11 @@ final class CorrectionLearner {
     /// Grava as correções que ainda não estão gravadas.
     private func learnNow() {
         guard let edited = lastEdited, edited != pasted else { return }
-        let fresh = Self.corrections(from: pasted, to: edited).filter { saved[$0.wrong] != $0.right }
+        let fresh = Self.corrections(from: pasted, to: edited, isKnownWord: Self.isKnownWord).filter { saved[$0.wrong] != $0.right }
         guard !fresh.isEmpty else { return }
         Self.save(fresh, replacing: saved)
         for c in fresh { saved[c.wrong] = c.right }
+        DictationController.shared.notify("Aprendido: " + fresh.map(\.right).joined(separator: ", "))
     }
 
     private func poll() {
@@ -105,26 +113,37 @@ final class CorrectionLearner {
 
     struct Correction: Equatable { let wrong: String; let right: String }
 
-    /// Trocas pequenas de palavras parecidas. Uma frase reescrita não conta como correção.
-    nonisolated static func corrections(from original: String, to edited: String) -> [Correction] {
+    /// Trocas pequenas de palavras parecidas, ou um nome próprio novo no lugar do que a transcrição ouviu mal
+    /// ("Noche de Y" -> "Nosceteipsum"). Uma frase reescrita não conta como correção.
+    /// `isKnownWord` diz se uma palavra existe no dicionário da língua (nomes e marcas não existem).
+    nonisolated static func corrections(from original: String, to edited: String,
+                                        isKnownWord: (String) -> Bool = { _ in true }) -> [Correction] {
         let a = words(original), b = words(edited)
         guard !a.isEmpty, !b.isEmpty else { return [] }
         var out: [Correction] = []
         var changed = 0
-        for (oldRun, newRun) in diff(a, b) {
+        let runs = diff(a, b)
+        for (oldRun, newRun) in runs {
             changed += max(oldRun.count, newRun.count)
             guard (1...3).contains(oldRun.count), (1...3).contains(newRun.count) else { continue }
             let wrong = oldRun.joined(separator: " "), right = newRun.joined(separator: " ")
             guard right.count >= 2, wrong != right else { continue }
+            // Acrescentar ou tirar palavras à volta ("Depois" -> "E depois") não é corrigir a grafia.
+            let fw = fold(wrong), fr = fold(right)
+            if fw != fr, Set(oldRun.map(fold)).isSubset(of: Set(newRun.map(fold))) || Set(newRun.map(fold)).isSubset(of: Set(oldRun.map(fold))) { continue }
             let caseOnly = wrong.lowercased() == right.lowercased()
             let looksAlike = similarity(fold(wrong), fold(right)) >= 0.5
             let becameName = right.first?.isUppercase == true && wrong.first?.isUppercase != true
-            if caseOnly ? right.contains(where: \.isUppercase) : (looksAlike || becameName) {
+            // Uma só palavra com maiúscula que a língua não conhece: é um nome ou uma marca, aprende-se mesmo
+            // que não se pareça com o que a transcrição ouviu.
+            let newName = newRun.count == 1 && right.count >= 3 && right.contains(where: \.isUppercase) && !isKnownWord(right)
+            if caseOnly ? right.contains(where: \.isUppercase) : (looksAlike || becameName || newName) {
                 out.append(Correction(wrong: wrong, right: right))
             }
         }
-        // Mais de 40% das palavras mudou: é reescrita, não correção.
-        if Double(changed) > 0.4 * Double(a.count) { return [] }
+        // Várias trocas que mudam mais de 40% das palavras: é reescrita, não correção.
+        // Uma troca só (num ditado curto pode ser o texto todo) continua a contar.
+        if runs.count > 1, Double(changed) > 0.4 * Double(a.count) { return [] }
         return out
     }
 
@@ -172,6 +191,17 @@ final class CorrectionLearner {
             prev = cur
         }
         return 1 - Double(prev[b.count]) / Double(max(a.count, b.count))
+    }
+
+    /// Palavra conhecida em português ou inglês, pelo corretor do macOS.
+    static func isKnownWord(_ w: String) -> Bool {
+        let checker = NSSpellChecker.shared
+        for lang in ["pt_PT", "pt", "en"] where checker.availableLanguages.contains(lang) {
+            if checker.checkSpelling(of: w, startingAt: 0, language: lang, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: Gravar

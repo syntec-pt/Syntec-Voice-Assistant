@@ -93,6 +93,28 @@ final class DataStore {
         DiagLog.write("dicionário: importados \(added) termos novos, \(merged) com variantes novas")
     }
 
+    /// Importa snippets de `importar-snippets.txt`: `gatilho | texto` por linha; `\n` no texto vira quebra de linha.
+    /// Um gatilho que já existe fica com o texto novo.
+    func importSnippetsFile() {
+        let url = AppPaths.support.appendingPathComponent("importar-snippets.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let existing = snippets()
+        var n = 0
+        for line in text.split(whereSeparator: \.isNewline) {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard !l.isEmpty, !l.hasPrefix("#") else { continue }
+            let parts = l.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { continue }
+            let expansion = parts[1].replacingOccurrences(of: "\\n", with: "\n")
+            if let s = existing.first(where: { $0.trigger.lowercased() == parts[0].lowercased() }) { s.expansion = expansion }
+            else { context.insert(Snippet(trigger: parts[0], expansion: expansion)) }
+            n += 1
+        }
+        try? context.save()
+        try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("importado-\(Int(Date().timeIntervalSince1970)).txt"))
+        DiagLog.write("snippets: importados \(n)")
+    }
+
     func addHistory(_ e: HistoryEntry) {
         guard Settings.shared.keepHistory else { return }
         context.insert(e)

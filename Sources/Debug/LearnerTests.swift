@@ -15,13 +15,28 @@ enum LearnerTests {
             // Só acrescentou palavras: não aprende.
             ("Envio os números amanhã.", "Envio os números finais amanhã.", []),
             ("Sem alterações.", "Sem alterações.", []),
+            // Nome próprio que a transcrição ouviu mal (ditado curto, texto todo trocado).
+            ("Noche de Y.", "Nosceteipsum", [C(wrong: "Noche de Y", right: "Nosceteipsum")]),
+            // Palavras normais com maiúscula de início de frase: não aprende.
+            ("Depois vemos isso.", "E depois vemos isso.", []),
         ]
         var ok = true
         for (a, b, want) in cases {
-            let got = CorrectionLearner.corrections(from: a, to: b)
+            let got = CorrectionLearner.corrections(from: a, to: b, isKnownWord: { !["Nosceteipsum", "Prescription", "Syntec", "LinkedIn"].contains($0) })
             let pass = got == want
             ok = ok && pass
             print("\(pass ? "OK   " : "FALHA") \(a) -> \(b): \(got.map { "\($0.wrong)->\($0.right)" })")
+        }
+        let fuzzy: [(String, String)] = [
+            ("Arquivandos", "Arquivandus"),
+            ("fala com a Prescriptian amanhã", "fala com a Prescription amanhã"),
+            ("o ficheiro está pronto", "o ficheiro está pronto"),
+        ]
+        for (input, want) in fuzzy {
+            let got = LocalRules.applyFuzzyTerms(input, terms: ["Arquivandus", "Prescription", "Syntec"])
+            let pass = got == want
+            ok = ok && pass
+            print("\(pass ? "OK   " : "FALHA") aproximação: \(input) -> \(got)")
         }
         print(ok ? "TODOS OS TESTES PASSARAM" : "TESTES A FALHAR")
         return ok
