@@ -106,6 +106,25 @@ enum LocalRules {
         return t
     }
 
+    /// Parte um ditado longo em blocos de ~`target` palavras, sempre num fim de frase,
+    /// para a limpeza correr em paralelo. Sem pontuação, corta ao fim de 1,5 × `target`.
+    static func splitForCleanup(_ text: String, target: Int) -> [String] {
+        let words = text.split(separator: " ", omittingEmptySubsequences: true)
+        guard words.count > target * 3 / 2 else { return [text] }
+        let n = (words.count + target - 1) / target
+        let size = words.count / n
+        var blocks: [String] = [], current: [Substring] = []
+        for w in words {
+            current.append(w)
+            let endsSentence = w.last.map { ".?!…".contains($0) } ?? false
+            if blocks.count < n - 1, (current.count >= size && endsSentence) || current.count >= size * 3 / 2 {
+                blocks.append(current.joined(separator: " ")); current = []
+            }
+        }
+        if !current.isEmpty { blocks.append(current.joined(separator: " ")) }
+        return blocks
+    }
+
     /// Remove aspas ou blocos de código com que alguns modelos embrulham a resposta.
     static func stripWrapping(_ text: String) -> String {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)

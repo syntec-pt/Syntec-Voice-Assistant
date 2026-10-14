@@ -217,15 +217,28 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                 // Ditado curto ("ok", "obrigado"): a IA não acrescenta nada e custa cerca de 1 s.
                 final = LocalRules.basicCleanup(LocalRules.applyFuzzyTerms(corrected, terms: dict.map(\.term)))
             } else {
-                let (system, user) = Prompts.cleanup(raw: corrected, context: s.useScreenContext ? context : nil, glossary: dict.map(\.term))
-                do {
-                    let (out, name) = try await process(provider: s.cleanup, system: system, user: user)
-                    final = LocalRules.stripWrapping(out); processorName = name
-                } catch {
-                    // Nunca perder o ditado: cola a transcrição com a limpeza mínima.
-                    final = LocalRules.basicCleanup(corrected)
-                    processorName = "regras locais (falhou: \(error.localizedDescription))"
+                // Ditado longo: de uma vez, a limpeza levava 15 s para 214 s de fala.
+                // Por blocos em paralelo, demora o mesmo que um bloco.
+                let tClean = Date()
+                let blocks = LocalRules.splitForCleanup(corrected, target: Self.cleanupBlockWords)
+                let tasks = blocks.map { block in
+                    let (system, user) = Prompts.cleanup(raw: block, context: s.useScreenContext ? context : nil, glossary: dict.map(\.term))
+                    return Task { try await self.process(provider: s.cleanup, system: system, user: user) }
                 }
+                var outs: [String] = [], failures: [String] = []
+                for (block, task) in zip(blocks, tasks) {
+                    do {
+                        let (out, name) = try await task.value
+                        outs.append(LocalRules.stripWrapping(out)); processorName = name
+                    } catch {
+                        // Nunca perder o ditado: esse bloco vai com a limpeza mínima.
+                        outs.append(LocalRules.basicCleanup(block)); failures.append(error.localizedDescription)
+                    }
+                }
+                final = outs.joined(separator: outs.contains { $0.contains("\n") } ? "\n\n" : " ")
+                if failures.count == blocks.count { processorName = "regras locais (falhou: \(failures[0]))" }
+                else if !failures.isEmpty { processorName += " (\(failures.count) de \(blocks.count) blocos sem IA)" }
+                DiagLog.write(String(format: "tempo: limpeza %.2fs em %d bloco(s)", Date().timeIntervalSince(tClean), blocks.count))
                 final = LocalRules.applyDictionary(final, entries: dict)
             }
             final = LocalRules.capitalizeStart(final)
@@ -255,6 +268,8 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     /// Até este número de palavras o ditado não passa pela IA de limpeza.
     static let shortDictationWords = 3
+    /// Tamanho dos blocos da limpeza paralela (~40 s de fala); até 1,5 × isto vai num só pedido.
+    static let cleanupBlockWords = 100
 
     private func currentEngine() -> TranscriptionEngine {
         switch Settings.shared.transcription {

@@ -19,6 +19,8 @@ enum LearnerTests {
             ("Noche de Y.", "Nosceteipsum", [C(wrong: "Noche de Y", right: "Nosceteipsum")]),
             // Palavras normais com maiúscula de início de frase: não aprende.
             ("Depois vemos isso.", "E depois vemos isso.", []),
+            // Palavra mal ouvida trocada por duas, uma delas parecida (caso real de 14/10).
+            ("Confirma só se o rider correu bem.", "Confirma só se o follow-up radar correu bem.", [C(wrong: "rider", right: "follow-up radar")]),
         ]
         var ok = true
         for (a, b, want) in cases {
@@ -44,6 +46,21 @@ enum LearnerTests {
         let found = r.location != NSNotFound && (caixa as NSString).substring(with: r).hasPrefix("Primeiro") && (caixa as NSString).substring(with: r).hasSuffix("orçamento.")
         ok = ok && found
         print("\(found ? "OK   " : "FALHA") texto colado encontrado com quebras de linha trocadas")
+        // A caixa do Claude troca \n\n por \n: não é edição.
+        let soEspacos = CorrectionLearner.squash("Olá.\n\nTudo bem?") == CorrectionLearner.squash("Olá.\nTudo bem?")
+        ok = ok && soEspacos
+        print("\(soEspacos ? "OK   " : "FALHA") quebras de linha trocadas não contam como edição")
+        // Limpeza por blocos: nada se perde, cortes em fim de frase, ditados médios num só bloco.
+        let frase = "uma duas três quatro cinco seis sete oito nove dez."
+        let longo = Array(repeating: frase, count: 55).joined(separator: " ")
+        let semPontos = Array(repeating: "palavra", count: 400).joined(separator: " ")
+        let medio = Array(repeating: frase, count: 14).joined(separator: " ")
+        let bl = LocalRules.splitForCleanup(longo, target: 100), bs = LocalRules.splitForCleanup(semPontos, target: 100)
+        let blocos = bl.count == 6 && bl.joined(separator: " ") == longo && bl.allSatisfy { $0.hasSuffix(".") }
+            && bs.joined(separator: " ") == semPontos && bs.allSatisfy { $0.split(separator: " ").count <= 150 }
+            && LocalRules.splitForCleanup(medio, target: 100) == [medio]
+        ok = ok && blocos
+        print("\(blocos ? "OK   " : "FALHA") limpeza por blocos: \(bl.count) blocos, \(bs.map { $0.split(separator: " ").count })")
         print(ok ? "TODOS OS TESTES PASSARAM" : "TESTES A FALHAR")
         return ok
     }

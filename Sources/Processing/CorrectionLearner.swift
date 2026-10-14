@@ -23,6 +23,8 @@ final class CorrectionLearner {
     /// O que já foi gravado nesta observação (errado -> certo), para não repetir e para emendar
     /// quando a pessoa ainda estava a meio da palavra ("Prescri" e logo "Prescription").
     private var saved: [String: String] = [:]
+    /// Muda a cada colagem, para uma tentativa de leitura atrasada não pegar no ditado seguinte.
+    private var generation = 0
 
     private let watchSeconds: TimeInterval = 90
     /// Tempo sem mexer no texto para a correção contar como terminada.
@@ -36,21 +38,28 @@ final class CorrectionLearner {
               let app = NSWorkspace.shared.frontmostApplication else { return }
         let appEl = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(appEl, 0.25)
-        // O Cmd+V sintético demora um instante a chegar à app: espera antes de ler a caixa.
+        // O Cmd+V sintético demora um instante a chegar à app (mais num texto longo): tenta até ~2 s.
+        generation += 1
+        start(text: text, app: app, appEl: appEl, attempt: 1, generation: generation)
+    }
+
+    private func start(text: String, app: NSRunningApplication, appEl: AXUIElement, attempt: Int, generation: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self else { return }
-            guard let focused: AXUIElement = Self.attr(appEl, kAXFocusedUIElementAttribute),
-                  (Self.attr(focused, kAXSubroleAttribute) as String?) != (kAXSecureTextFieldSubrole as String),
-                  let read = Self.readAround(focused, center: nil, span: text.utf16.count) else {
-                DiagLog.write("aprender: não consegui ler a caixa em \(app.localizedName ?? "?")")
+            guard let self, generation == self.generation else { return }
+            let focused: AXUIElement? = Self.attr(appEl, kAXFocusedUIElementAttribute)
+            if let focused, (Self.attr(focused, kAXSubroleAttribute) as String?) == (kAXSecureTextFieldSubrole as String) { return }
+            let read = focused.flatMap { Self.readAround($0, center: nil, span: text.utf16.count) }
+            let r = read.map { Self.locate(Self.norm(text), in: $0.text) } ?? NSRange(location: NSNotFound, length: 0)
+            guard let focused, let read, r.location != NSNotFound else {
+                if attempt < 5 { return self.start(text: text, app: app, appEl: appEl, attempt: attempt + 1, generation: generation) }
+                if let read {
+                    DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\((read.text as NSString).length) caracteres lidos a partir de \(read.offset))")
+                } else {
+                    DiagLog.write("aprender: não consegui ler a caixa em \(app.localizedName ?? "?")")
+                }
                 return
             }
             let ns = read.text as NSString
-            let r = Self.locate(Self.norm(text), in: read.text)
-            guard r.location != NSNotFound else {
-                DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\(ns.length) caracteres lidos a partir de \(read.offset))")
-                return
-            }
             self.windowCenter = read.offset + r.location + r.length
             DiagLog.write("aprender: a observar a caixa em \(app.localizedName ?? "?")")
             let b = max(0, r.location - self.anchorLength)
@@ -73,14 +82,16 @@ final class CorrectionLearner {
     func finish() {
         timer?.invalidate(); timer = nil
         learnNow()
-        if let edited = lastEdited { Self.keepStyleExample(before: pasted, after: edited) }
+        if let edited = lastEdited, Self.squash(edited) != Self.squash(pasted) { Self.keepStyleExample(before: pasted, after: edited) }
         element = nil; lastEdited = nil; pasted = ""; saved = [:]
     }
 
     /// Grava as correções que ainda não estão gravadas.
     private func learnNow() {
-        guard let edited = lastEdited, edited != pasted else { return }
-        let fresh = Self.corrections(from: pasted, to: edited, isKnownWord: Self.isKnownWord).filter { saved[$0.wrong] != $0.right }
+        guard let edited = lastEdited, Self.squash(edited) != Self.squash(pasted) else { return }
+        let found = Self.corrections(from: pasted, to: edited, isKnownWord: Self.isKnownWord)
+        let fresh = found.filter { saved[$0.wrong] != $0.right }
+        if found.isEmpty, timer == nil { DiagLog.write("aprender: houve edição, mas nenhuma troca de palavra que se aprenda") }
         guard !fresh.isEmpty else { return }
         Self.save(fresh, replacing: saved)
         for c in fresh { saved[c.wrong] = c.right }
@@ -108,6 +119,8 @@ final class CorrectionLearner {
         }
         guard end >= start else { return finish() }
         let now = ns.substring(with: NSRange(location: start, length: end - start))
+        // A caixa ficou vazia (mensagem enviada): aprende com o que lá estava antes de esvaziar.
+        if now.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, lastEdited != nil { return finish() }
         if now != lastEdited { lastEdited = now; changedAt = Date(); return }
         // O texto parou de mudar: a correção está feita, aprende já.
         if Date().timeIntervalSince(changedAt) >= settleSeconds { learnNow() }
@@ -136,7 +149,9 @@ final class CorrectionLearner {
             let fw = fold(wrong), fr = fold(right)
             if fw != fr, Set(oldRun.map(fold)).isSubset(of: Set(newRun.map(fold))) || Set(newRun.map(fold)).isSubset(of: Set(oldRun.map(fold))) { continue }
             let caseOnly = wrong.lowercased() == right.lowercased()
+            // Parecidas no conjunto, ou uma palavra parecida com outra ("rider" -> "follow-up radar").
             let looksAlike = similarity(fold(wrong), fold(right)) >= 0.5
+                || oldRun.contains { o in newRun.contains { n in o.count >= 3 && n.count >= 3 && similarity(fold(o), fold(n)) >= 0.5 } }
             let becameName = right.first?.isUppercase == true && wrong.first?.isUppercase != true
             // Uma só palavra com maiúscula que a língua não conhece: é um nome ou uma marca, aprende-se mesmo
             // que não se pareça com o que a transcrição ouviu.
@@ -286,6 +301,11 @@ final class CorrectionLearner {
         let parts = text.split(whereSeparator: { $0.isWhitespace }).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !parts.isEmpty, let re = try? NSRegularExpression(pattern: parts.joined(separator: "\\s+")) else { return exact }
         return re.matches(in: value, range: NSRange(location: 0, length: ns.length)).last?.range ?? exact
+    }
+
+    /// Texto com os espaços e quebras de linha juntos, para a caixa do Claude (que troca \n\n por \n) não contar como edição.
+    nonisolated static func squash(_ s: String) -> String {
+        s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// Espaços não separáveis (que alguns editores põem) contam como espaços normais.
