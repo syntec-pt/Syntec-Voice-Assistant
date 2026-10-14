@@ -25,6 +25,8 @@ final class CorrectionLearner {
     private var saved: [String: String] = [:]
     /// Muda a cada colagem, para uma tentativa de leitura atrasada não pegar no ditado seguinte.
     private var generation = 0
+    /// Trocas duvidosas já perguntadas à IA nesta observação.
+    private var asked: Set<String> = []
 
     private let watchSeconds: TimeInterval = 90
     /// Tempo sem mexer no texto para a correção contar como terminada.
@@ -83,19 +85,50 @@ final class CorrectionLearner {
         timer?.invalidate(); timer = nil
         learnNow()
         if let edited = lastEdited, Self.squash(edited) != Self.squash(pasted) { Self.keepStyleExample(before: pasted, after: edited) }
-        element = nil; lastEdited = nil; pasted = ""; saved = [:]
+        element = nil; lastEdited = nil; pasted = ""; saved = [:]; asked = []
     }
 
     /// Grava as correções que ainda não estão gravadas.
     private func learnNow() {
         guard let edited = lastEdited, Self.squash(edited) != Self.squash(pasted) else { return }
-        let found = Self.corrections(from: pasted, to: edited, isKnownWord: Self.isKnownWord)
+        let (found, doubtful) = Self.analyze(from: pasted, to: edited, isKnownWord: Self.isKnownWord)
+        for c in doubtful where asked.insert(c.wrong + "\u{1}" + c.right).inserted { judge(c) }
         let fresh = found.filter { saved[$0.wrong] != $0.right }
-        if found.isEmpty, timer == nil { DiagLog.write("aprender: houve edição, mas nenhuma troca de palavra que se aprenda") }
+        if found.isEmpty, doubtful.isEmpty, timer == nil { DiagLog.write("aprender: houve edição, mas nenhuma troca de palavra que se aprenda") }
         guard !fresh.isEmpty else { return }
         Self.save(fresh, replacing: saved)
         for c in fresh { saved[c.wrong] = c.right }
         DictationController.shared.notify("Aprendido: " + fresh.map(\.right).joined(separator: ", "))
+    }
+
+    /// Pergunta à IA da limpeza se a troca é um erro de reconhecimento de voz. Se for, grava-a.
+    private func judge(_ c: Correction) {
+        guard let p = Processors.make(Settings.shared.cleanup) else { return }
+        // Pergunta sobre o som, com exemplos dos dois lados: sem eles a IA dizia "erro" a tudo (testado a 15/10, 14 de 14 casos certos).
+        let user = """
+        Transcrito: «\(c.wrong)»
+        Corrigido para: «\(c.right)»
+
+        Pergunta: ditas em voz alta, as duas versões soam parecido (em português ou inglês), ao ponto de um \
+        reconhecedor de voz confundir uma com a outra? Conta também um nome, marca ou termo estrangeiro que o \
+        reconhecedor escreveu com palavras que soam igual, e a correção que junta uma palavra que o reconhecedor \
+        não apanhou, desde que o resto soe parecido. Se o som é claramente diferente, é REESCRITA.
+        Exemplos: «sintec» -> «Syntec»: ERRO. «tique toque» -> «TikTok»: ERRO. «bom» -> «excelente»: REESCRITA. \
+        «segunda» -> «terça»: REESCRITA. «fazer» -> «tratar de»: REESCRITA. «marketing» -> «email marketing»: ERRO.
+        Responde só ERRO ou REESCRITA.
+        """
+        Task {
+            do {
+                let out = try await p.complete(system: "Respondes só com uma palavra: ERRO ou REESCRITA.", user: user)
+                let isError = out.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("ERRO")
+                DiagLog.write("aprender: «\(c.wrong)» -> «\(c.right)» \(isError ? "é erro de transcrição" : "é reescrita, não aprende") (IA)")
+                guard isError else { return }
+                Self.save([c])
+                DictationController.shared.notify("Aprendido: " + c.right)
+            } catch {
+                DiagLog.write("aprender: a IA não respondeu sobre «\(c.wrong)» (\(error.localizedDescription))")
+            }
+        }
     }
 
     private func poll() {
@@ -130,40 +163,47 @@ final class CorrectionLearner {
 
     struct Correction: Equatable { let wrong: String; let right: String }
 
-    /// Trocas pequenas de palavras parecidas, ou um nome próprio novo no lugar do que a transcrição ouviu mal
-    /// ("Noche de Y" -> "Nosceteipsum"). Uma frase reescrita não conta como correção.
+    /// Trocas que se aprendem sem perguntar: uma palavra por outra parecida, maiúsculas, ou um nome próprio
+    /// novo no lugar do que a transcrição ouviu mal ("Noche de Y" -> "Nosceteipsum").
     /// `isKnownWord` diz se uma palavra existe no dicionário da língua (nomes e marcas não existem).
     nonisolated static func corrections(from original: String, to edited: String,
                                         isKnownWord: (String) -> Bool = { _ in true }) -> [Correction] {
+        analyze(from: original, to: edited, isKnownWord: isKnownWord).sure
+    }
+
+    /// `sure`: aprende-se já. `doubtful`: trocas pequenas (até 4 palavras) que tanto podem ser erro de
+    /// transcrição ("rider" -> "follow-up radar") como mudança de sentido ("bom" -> "ótimo"); a IA decide.
+    /// Uma frase reescrita não dá nenhuma das duas.
+    nonisolated static func analyze(from original: String, to edited: String,
+                                    isKnownWord: (String) -> Bool = { _ in true }) -> (sure: [Correction], doubtful: [Correction]) {
         let a = words(original), b = words(edited)
-        guard !a.isEmpty, !b.isEmpty else { return [] }
-        var out: [Correction] = []
+        guard !a.isEmpty, !b.isEmpty else { return ([], []) }
+        var out: [Correction] = [], doubtful: [Correction] = []
         var changed = 0
         let runs = diff(a, b)
         for (oldRun, newRun) in runs {
             changed += max(oldRun.count, newRun.count)
-            guard (1...3).contains(oldRun.count), (1...3).contains(newRun.count) else { continue }
+            guard (1...4).contains(oldRun.count), (1...4).contains(newRun.count) else { continue }
             let wrong = oldRun.joined(separator: " "), right = newRun.joined(separator: " ")
             guard right.count >= 2, wrong != right else { continue }
             // Acrescentar ou tirar palavras à volta ("Depois" -> "E depois") não é corrigir a grafia.
             let fw = fold(wrong), fr = fold(right)
             if fw != fr, Set(oldRun.map(fold)).isSubset(of: Set(newRun.map(fold))) || Set(newRun.map(fold)).isSubset(of: Set(oldRun.map(fold))) { continue }
             let caseOnly = wrong.lowercased() == right.lowercased()
-            // Parecidas no conjunto, ou uma palavra parecida com outra ("rider" -> "follow-up radar").
+            let single = oldRun.count == 1 && newRun.count == 1
             let looksAlike = similarity(fold(wrong), fold(right)) >= 0.5
-                || oldRun.contains { o in newRun.contains { n in o.count >= 3 && n.count >= 3 && similarity(fold(o), fold(n)) >= 0.5 } }
             let becameName = right.first?.isUppercase == true && wrong.first?.isUppercase != true
             // Uma só palavra com maiúscula que a língua não conhece: é um nome ou uma marca, aprende-se mesmo
             // que não se pareça com o que a transcrição ouviu.
             let newName = newRun.count == 1 && right.count >= 3 && right.contains(where: \.isUppercase) && !isKnownWord(right)
-            if caseOnly ? right.contains(where: \.isUppercase) : (looksAlike || becameName || newName) {
-                out.append(Correction(wrong: wrong, right: right))
-            }
+            if caseOnly { if right.contains(where: \.isUppercase) { out.append(Correction(wrong: wrong, right: right)) }; continue }
+            if newName || (single && (looksAlike || becameName)) { out.append(Correction(wrong: wrong, right: right)) }
+            else { doubtful.append(Correction(wrong: wrong, right: right)) }
         }
         // Várias trocas que mudam mais de 40% das palavras: é reescrita, não correção.
         // Uma troca só (num ditado curto pode ser o texto todo) continua a contar.
-        if runs.count > 1, Double(changed) > 0.4 * Double(a.count) { return [] }
-        return out
+        if runs.count > 1, Double(changed) > 0.4 * Double(a.count) { return ([], []) }
+        return (out, doubtful)
     }
 
     nonisolated static func words(_ s: String) -> [String] {

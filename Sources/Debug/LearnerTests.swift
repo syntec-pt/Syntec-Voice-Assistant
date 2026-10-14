@@ -19,8 +19,10 @@ enum LearnerTests {
             ("Noche de Y.", "Nosceteipsum", [C(wrong: "Noche de Y", right: "Nosceteipsum")]),
             // Palavras normais com maiúscula de início de frase: não aprende.
             ("Depois vemos isso.", "E depois vemos isso.", []),
-            // Palavra mal ouvida trocada por duas, uma delas parecida (caso real de 14/10).
-            ("Confirma só se o rider correu bem.", "Confirma só se o follow-up radar correu bem.", [C(wrong: "rider", right: "follow-up radar")]),
+            // Troca por palavras que não se parecem na escrita: não se aprende sem a IA confirmar.
+            ("Confirma só se o rider correu bem.", "Confirma só se o follow-up radar correu bem.", []),
+            // Caso real de 14/10 que tinha sido aprendido por engano.
+            ("Baixou a garantia que temos.", "vais so garantir que temos.", []),
         ]
         var ok = true
         for (a, b, want) in cases {
@@ -46,6 +48,18 @@ enum LearnerTests {
         let found = r.location != NSNotFound && (caixa as NSString).substring(with: r).hasPrefix("Primeiro") && (caixa as NSString).substring(with: r).hasSuffix("orçamento.")
         ok = ok && found
         print("\(found ? "OK   " : "FALHA") texto colado encontrado com quebras de linha trocadas")
+        // Duvidosas vão à IA: duas palavras ouvidas mal, palavra mal ouvida, troca de sentido.
+        let dv: [(String, String, [C])] = [
+            ("Confirma só se o rider correu bem.", "Confirma só se o follow-up radar correu bem.", [C(wrong: "rider", right: "follow-up radar")]),
+            ("Vamos ver o ponto de situação amanhã.", "Vamos ver o follow-up amanhã.", [C(wrong: "ponto de situação", right: "follow-up")]),
+            ("O resultado foi bom esta semana.", "O resultado foi ótimo esta semana.", [C(wrong: "bom", right: "ótimo")]),
+            ("Amanhã envio os números da campanha.", "Os relatórios seguem na sexta com tudo.", []),
+        ]
+        for (x, y, want) in dv {
+            let got = CorrectionLearner.analyze(from: x, to: y).doubtful
+            ok = ok && got == want
+            print("\(got == want ? "OK   " : "FALHA") duvidosa: \(x) -> \(y): \(got.map { "\($0.wrong)->\($0.right)" })")
+        }
         // A caixa do Claude troca \n\n por \n: não é edição.
         let soEspacos = CorrectionLearner.squash("Olá.\n\nTudo bem?") == CorrectionLearner.squash("Olá.\nTudo bem?")
         ok = ok && soEspacos
