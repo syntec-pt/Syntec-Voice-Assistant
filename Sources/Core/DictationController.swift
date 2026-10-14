@@ -25,6 +25,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private var recordStart = Date()
     private var mode: DictationMode = .pushToTalk
     private var resetTask: Task<Void, Never>?
+    private var pipelineTask: Task<Void, Never>?
     // Transcrição por pedaços enquanto a pessoa fala.
     private var chunkTimer: Timer?
     private var chunkStart = 0
@@ -63,6 +64,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         DiagLog.write("ditado: início (\(mode.rawValue))")
         guard !isBusy else { DiagLog.write("ditado: ignorado, ainda a processar o anterior"); return }
         resetTask?.cancel()
+        CorrectionLearner.shared.finish()
         self.mode = mode
         let s = Settings.shared
         // O contexto lê-se no início: depois de colar, a caixa já teria mudado.
@@ -92,6 +94,8 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         stopChunking(discard: true)
         _ = recorder.stop()
         contextTask?.cancel()
+        // Esc durante "a processar": o resultado deixa de ser colado.
+        pipelineTask?.cancel(); pipelineTask = nil
         hotkeys.reset()
         phase = .idle
         level = 0
@@ -115,7 +119,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let tEnd = Date()
         let pending = chunkTasks, start = chunkStart, failed = chunkFailed
         chunkTasks = []; chunkStart = 0; chunkFailed = false
-        Task {
+        pipelineTask = Task {
             let ctx = await contextTask?.value
             DiagLog.write(String(format: "tempo: espera pelo contexto %.2fs", Date().timeIntervalSince(tEnd)))
             var pre: String? = nil
@@ -184,6 +188,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             let onlySnippet = withMarkers.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)).range(of: "^\\[\\[SNIPPET_\\d+\\]\\]$", options: .regularExpression) != nil
             if s.cleanup == .off || onlySnippet {
                 final = onlySnippet ? withMarkers.trimmingCharacters(in: .whitespacesAndNewlines) : LocalRules.basicCleanup(corrected)
+            } else if corrected.split(whereSeparator: \.isWhitespace).count <= Self.shortDictationWords {
+                // Ditado curto ("ok", "obrigado"): a IA não acrescenta nada e custa cerca de 1 s.
+                final = LocalRules.basicCleanup(corrected)
             } else {
                 let (system, user) = Prompts.cleanup(raw: corrected, context: s.useScreenContext ? context : nil, glossary: dict.map(\.term))
                 do {
@@ -203,6 +210,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         lastTimings = String(format: "transcrição %.1fs, total %.1fs", tTranscribe, total)
         result.final = final; result.processor = processorName; result.totalSeconds = total
         if dryRun { return result }
+        if Task.isCancelled { DiagLog.write("ditado: cancelado antes de colar"); return result }
 
         // 3. Colar
         let canPaste = context?.hasEditableFocus ?? true
@@ -211,11 +219,15 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         store.addHistory(HistoryEntry(appName: context?.appName ?? "", bundleID: context?.bundleID ?? "", mode: mode.rawValue,
                                       rawText: cleanedRaw, finalText: final, transcriptionEngine: engineName,
                                       cleanupEngine: processorName, audioSeconds: audioSeconds, processingSeconds: total))
+        if canPaste, mode != .command { CorrectionLearner.shared.watch(pasted: final) }
         DiagLog.write("ditado: colado (\(engineName) + \(processorName), \(String(format: "%.1f", total)) s)")
         phase = .done(canPaste ? "Colado" : "Copiado para a área de transferência")
         scheduleReset(after: canPaste ? 0.9 : 2.2)
         return result
     }
+
+    /// Até este número de palavras o ditado não passa pela IA de limpeza.
+    static let shortDictationWords = 3
 
     private func currentEngine() -> TranscriptionEngine {
         switch Settings.shared.transcription {
@@ -287,6 +299,8 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     }
 
     private func fail(_ message: String) {
+        // Cancelado com Esc: o erro do pedido interrompido não interessa à pessoa.
+        if Task.isCancelled { return }
         SystemAudio.restore()
         DiagLog.write("ditado: ERRO \(message)")
         phase = .failed(message)

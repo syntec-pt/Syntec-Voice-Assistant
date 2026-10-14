@@ -463,11 +463,17 @@ struct ContextPane: View {
 struct DictionaryPane: View {
     @Environment(\.modelContext) private var ctx
     @Query(sort: \DictionaryEntry.term) private var entries: [DictionaryEntry]
+    @ObservedObject private var s = Settings.shared
     @State private var term = ""
     @State private var spoken = ""
 
     var body: some View {
         PaneHeader(title: "Dicionário", subtitle: "Nomes, marcas e termos com a grafia certa. Ajudam a transcrição e a limpeza.")
+        Card(title: "APRENDER") {
+            Toggle("Aprender quando corrijo uma palavra depois de ditar", isOn: $s.learnFromCorrections)
+            Text("Se trocares uma palavra ditada por outra parecida (ex.: prescrição por Prescription), fica aqui e passa a sair certa.")
+                .font(.sy(12)).foregroundStyle(Sy.t3)
+        }
         Card(title: "ADICIONAR") {
             SyField("Termo", text: $term, prompt: "ex.: Syntec")
             SyField("Também sai como", text: $spoken, prompt: "opcional, separado por vírgulas: sintec, sin tec")

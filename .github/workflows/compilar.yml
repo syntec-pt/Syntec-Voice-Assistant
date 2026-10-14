@@ -1,0 +1,40 @@
+name: Compilar
+# Compila a app num Mac do GitHub com Xcode e guarda-a como artefacto.
+# Serve para quem não tem o Xcode instalado: descarrega o zip, assina com o seu certificado e instala.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+
+jobs:
+  compilar:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ferramentas
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+      - name: Compilar
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project SyntecVoiceAssistant.xcodeproj -scheme SyntecVoiceAssistant -configuration Release \
+            -derivedDataPath .build/DerivedData CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" CODE_SIGNING_REQUIRED=NO build \
+            | grep -E 'error:|BUILD (SUCCEEDED|FAILED)'
+          test -d ".build/DerivedData/Build/Products/Release/Syntec Voice Assistant.app"
+      - name: Testes sem interface
+        run: |
+          BIN=".build/DerivedData/Build/Products/Release/Syntec Voice Assistant.app/Contents/MacOS/Syntec Voice Assistant"
+          "$BIN" --test-learner
+          "$BIN" --test-hotkeys
+      - name: Empacotar
+        run: |
+          cd .build/DerivedData/Build/Products/Release
+          ditto -c -k --keepParent "Syntec Voice Assistant.app" "$GITHUB_WORKSPACE/SyntecVoiceAssistant.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SyntecVoiceAssistant
+          path: SyntecVoiceAssistant.zip
+          retention-days: 7

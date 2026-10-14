@@ -10,6 +10,8 @@ if CommandLine.arguments.contains("--test-statusicon") {
 } else if CommandLine.arguments.contains("--print-settings") {
     SettingsDump.run()
     exit(0)
+} else if CommandLine.arguments.contains("--test-learner") {
+    exit(LearnerTests.run() ? 0 : 1)
 } else if CommandLine.arguments.contains("--test-hotkeys") {
     let ok = MainActor.assumeIsolated { HotkeyTests.run() }
     exit(ok ? 0 : 1)

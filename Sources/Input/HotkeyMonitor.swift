@@ -105,6 +105,13 @@ final class HotkeyMonitor {
             return true
         }
 
+        // Esc também cancela enquanto o ditado está a ser processado.
+        if type == .keyDown, code == Int64(kVK_Escape), active == nil, delegate.isBusy {
+            DiagLog.write("atalho: processamento cancelado com Esc")
+            delegate.hotkeyCancel()
+            return true
+        }
+
         // 1. Atalho ativo: verificar se foi largado ou premido de novo.
         if var a = active {
             let sc = a.binding.shortcut

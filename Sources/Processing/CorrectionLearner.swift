@@ -1,0 +1,187 @@
+import AppKit
+import ApplicationServices
+
+/// Aprende com as correções da pessoa, como o Wispr Flow: depois de colar, observa a caixa de texto
+/// durante algum tempo e, se uma palavra do ditado for trocada por outra parecida ("prescrição" -> "Prescription"),
+/// grava-a no dicionário. Da vez seguinte a grafia certa sai sozinha.
+/// Só lê a caixa onde colou; nunca lê campos de password.
+@MainActor
+final class CorrectionLearner {
+    static let shared = CorrectionLearner()
+
+    private var timer: Timer?
+    private var element: AXUIElement?
+    private var pid: pid_t = 0
+    private var pasted = ""
+    private var anchorBefore = ""
+    private var anchorAfter = ""
+    private var lastEdited: String?
+    private var startedAt = Date()
+
+    private let watchSeconds: TimeInterval = 90
+    private let anchorLength = 40
+
+    /// Chamado logo depois de colar.
+    func watch(pasted text: String) {
+        finish()
+        guard Settings.shared.learnFromCorrections, text.split(whereSeparator: \.isWhitespace).count >= 2,
+              let app = NSWorkspace.shared.frontmostApplication else { return }
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
+        // O Cmd+V sintético demora um instante a chegar à app: espera antes de ler a caixa.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self,
+                  let focused: AXUIElement = Self.attr(appEl, kAXFocusedUIElementAttribute),
+                  (Self.attr(focused, kAXSubroleAttribute) as String?) != (kAXSecureTextFieldSubrole as String),
+                  let value: String = Self.attr(focused, kAXValueAttribute), value.utf16.count < 250_000 else { return }
+            let ns = value as NSString
+            let r = ns.range(of: text, options: .backwards)
+            guard r.location != NSNotFound else { return }
+            let b = max(0, r.location - self.anchorLength)
+            self.anchorBefore = ns.substring(with: NSRange(location: b, length: r.location - b))
+            let a = r.location + r.length
+            self.anchorAfter = ns.substring(with: NSRange(location: a, length: min(self.anchorLength, ns.length - a)))
+            self.element = focused
+            self.pid = app.processIdentifier
+            self.pasted = text
+            self.lastEdited = nil
+            self.startedAt = Date()
+            self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.poll() }
+            }
+        }
+    }
+
+    /// Termina a observação (novo ditado, tempo esgotado ou a pessoa saiu da caixa) e aprende o que houver.
+    func finish() {
+        timer?.invalidate(); timer = nil
+        defer { element = nil; lastEdited = nil; pasted = "" }
+        guard let edited = lastEdited, edited != pasted else { return }
+        let learned = Self.corrections(from: pasted, to: edited)
+        guard !learned.isEmpty else { return }
+        Self.save(learned)
+    }
+
+    private func poll() {
+        guard let el = element else { return finish() }
+        if Date().timeIntervalSince(startedAt) > watchSeconds { return finish() }
+        // A pessoa mudou de app: o que estava a corrigir já está corrigido.
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return finish() }
+        guard let value: String = Self.attr(el, kAXValueAttribute) else { return finish() }
+        let ns = value as NSString
+        var start = 0
+        if !anchorBefore.isEmpty {
+            let r = ns.range(of: anchorBefore)
+            guard r.location != NSNotFound else { return finish() }
+            start = r.location + r.length
+        }
+        var end = ns.length
+        if !anchorAfter.isEmpty {
+            let r = ns.range(of: anchorAfter, options: [], range: NSRange(location: start, length: ns.length - start))
+            guard r.location != NSNotFound else { return finish() }
+            end = r.location
+        }
+        guard end >= start else { return finish() }
+        lastEdited = ns.substring(with: NSRange(location: start, length: end - start))
+    }
+
+    // MARK: Comparação
+
+    struct Correction: Equatable { let wrong: String; let right: String }
+
+    /// Trocas pequenas de palavras parecidas. Uma frase reescrita não conta como correção.
+    nonisolated static func corrections(from original: String, to edited: String) -> [Correction] {
+        let a = words(original), b = words(edited)
+        guard !a.isEmpty, !b.isEmpty else { return [] }
+        var out: [Correction] = []
+        var changed = 0
+        for (oldRun, newRun) in diff(a, b) {
+            changed += max(oldRun.count, newRun.count)
+            guard (1...3).contains(oldRun.count), (1...3).contains(newRun.count) else { continue }
+            let wrong = oldRun.joined(separator: " "), right = newRun.joined(separator: " ")
+            guard right.count >= 2, wrong != right else { continue }
+            let caseOnly = wrong.lowercased() == right.lowercased()
+            let looksAlike = similarity(fold(wrong), fold(right)) >= 0.5
+            let becameName = right.first?.isUppercase == true && wrong.first?.isUppercase != true
+            if caseOnly ? right.contains(where: \.isUppercase) : (looksAlike || becameName) {
+                out.append(Correction(wrong: wrong, right: right))
+            }
+        }
+        // Mais de 40% das palavras mudou: é reescrita, não correção.
+        if Double(changed) > 0.4 * Double(a.count) { return [] }
+        return out
+    }
+
+    nonisolated static func words(_ s: String) -> [String] {
+        s.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" && $0 != "'" && $0 != "." })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Blocos alterados entre duas listas de palavras (pela maior subsequência comum).
+    nonisolated static func diff(_ a: [String], _ b: [String]) -> [([String], [String])] {
+        let n = a.count, m = b.count
+        var l = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                l[i][j] = a[i] == b[j] ? l[i + 1][j + 1] + 1 : max(l[i + 1][j], l[i][j + 1])
+            }
+        }
+        var i = 0, j = 0, out: [([String], [String])] = [], oldRun: [String] = [], newRun: [String] = []
+        func flush() { if !oldRun.isEmpty || !newRun.isEmpty { out.append((oldRun, newRun)) }; oldRun = []; newRun = [] }
+        while i < n || j < m {
+            if i < n, j < m, a[i] == b[j] { flush(); i += 1; j += 1 }
+            else if j < m, i == n || l[i][j + 1] >= l[i + 1][j] { newRun.append(b[j]); j += 1 }
+            else { oldRun.append(a[i]); i += 1 }
+        }
+        flush()
+        // Só interessam trocas (palavra por palavra), não palavras acrescentadas ou apagadas.
+        return out.filter { !$0.0.isEmpty && !$0.1.isEmpty }
+    }
+
+    nonisolated static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_PT"))
+    }
+
+    /// 1 = igual, 0 = nada em comum (distância de Levenshtein normalizada).
+    nonisolated static func similarity(_ x: String, _ y: String) -> Double {
+        let a = Array(x), b = Array(y)
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var cur = [i] + Array(repeating: 0, count: b.count)
+            for j in 1...b.count {
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            prev = cur
+        }
+        return 1 - Double(prev[b.count]) / Double(max(a.count, b.count))
+    }
+
+    // MARK: Gravar
+
+    private static func save(_ list: [Correction]) {
+        let ctx = DataStore.shared.context
+        let existing = DataStore.shared.dictionary()
+        for c in list {
+            if let e = existing.first(where: { $0.term.lowercased() == c.right.lowercased() }) {
+                if e.term != c.right { e.term = c.right }
+                if c.wrong.lowercased() != c.right.lowercased(),
+                   !e.variants.contains(where: { $0.lowercased() == c.wrong.lowercased() }) {
+                    e.spokenAs = (e.variants + [c.wrong]).joined(separator: ", ")
+                }
+            } else {
+                let caseOnly = c.wrong.lowercased() == c.right.lowercased()
+                ctx.insert(DictionaryEntry(term: c.right, spokenAs: caseOnly ? "" : c.wrong))
+            }
+            DiagLog.write("dicionário: aprendido \"\(c.wrong)\" -> \"\(c.right)\"")
+        }
+        try? ctx.save()
+    }
+
+    private static func attr<T>(_ el: AXUIElement, _ name: String) -> T? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success, let v else { return nil }
+        return v as? T
+    }
+}

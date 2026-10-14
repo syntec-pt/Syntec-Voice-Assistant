@@ -106,7 +106,8 @@ enum OpenRouter {
         var body: [String: Any] = ["model": model, "max_tokens": maxTokens, "messages": messages]
         // Limpar texto não precisa de raciocínio longo.
         body["reasoning"] = ["effort": "low", "exclude": true]
-        if let provider { body["provider"] = ["only": [provider], "order": [provider], "allow_fallbacks": false] }
+        // Fornecedor preferido primeiro; se estiver em baixo, o OpenRouter usa outro em vez de falhar.
+        if let provider { body["provider"] = ["order": [provider], "allow_fallbacks": true] }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
