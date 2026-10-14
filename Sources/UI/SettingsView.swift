@@ -587,10 +587,7 @@ struct HistoryPane: View {
                         if !it.appName.isEmpty { Text(it.appName).font(.sy(12)).foregroundStyle(Sy.t3) }
                         Spacer()
                         if AudioArchive.url(it.audioFile) != nil {
-                            Button(playing == it.audioFile ? "Parar" : "Ouvir") {
-                                AudioArchive.togglePlay(it.audioFile); playing = AudioArchive.playing
-                            }.buttonStyle(.borderless)
-                            Button("Guardar áudio…") { AudioArchive.saveCopy(it.audioFile) }.buttonStyle(.borderless)
+                            AudioButtons(name: it.audioFile, playing: $playing)
                         }
                         if !it.finalText.isEmpty {
                             Button("Copiar") {
@@ -676,9 +673,7 @@ struct AudiosPane: View {
                         if let e = entry, !e.appName.isEmpty { Text(e.appName).font(.sy(12)).foregroundStyle(Sy.t3) }
                         if let e = entry { Text(String(format: "%.0f s", e.audioSeconds)).font(.sy(12)).foregroundStyle(Sy.t3) }
                         Spacer()
-                        Button(playing == name ? "Parar" : "Ouvir") { AudioArchive.togglePlay(name); playing = AudioArchive.playing }
-                            .buttonStyle(.borderless)
-                        Button("Descarregar…") { AudioArchive.saveCopy(name) }.buttonStyle(.borderless)
+                        AudioButtons(name: name, playing: $playing)
                     }
                     if let e = entry {
                         Text(e.finalText.isEmpty ? e.cleanupEngine : e.finalText).font(.sy(12.5)).lineLimit(2)
@@ -708,6 +703,33 @@ struct AudiosPane: View {
     private static func when(_ u: URL) -> String {
         guard let d = date(u) else { return "" }
         return d.formatted(date: Calendar.current.isDateInToday(d) ? .omitted : .abbreviated, time: .shortened)
+    }
+}
+
+/// Play (ou parar) e descarregar, só com ícones.
+private struct AudioButtons: View {
+    let name: String
+    @Binding var playing: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { AudioArchive.togglePlay(name); playing = AudioArchive.nowPlaying } label: {
+                Image(systemName: playing == name ? "stop.fill" : "play.fill").font(.system(size: 13))
+            }
+            .buttonStyle(.borderless)
+            .help(playing == name ? "Parar" : "Ouvir")
+            .accessibilityLabel(playing == name ? "Parar" : "Ouvir")
+            Button { AudioArchive.saveCopy(name) } label: {
+                Image(systemName: "arrow.down.circle").font(.system(size: 14))
+            }
+            .buttonStyle(.borderless)
+            .help("Descarregar o áudio")
+            .accessibilityLabel("Descarregar o áudio")
+        }
+        .foregroundStyle(Sy.t2)
+        // Quando o áudio acaba, o ícone volta a play.
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            if playing == name, AudioArchive.nowPlaying != name { playing = "" }
+        }
     }
 }
 

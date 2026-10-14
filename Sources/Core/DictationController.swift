@@ -159,7 +159,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let s = Settings.shared
         let store = DataStore.shared
         if pretranscribed == nil, !dryRun { CostMeter.shared.reset() }
-        let audioName = dryRun ? "" : (audioFile ?? AudioArchive.save(samples))
+        let audioName = dryRun ? "" : (audioFile ?? AudioArchive.reserveName())
+        // O áudio grava-se em segundo plano, só depois de colar (ou de falhar).
+        defer { if !dryRun, audioFile == nil { AudioArchive.writeInBackground(samples, name: audioName) } }
         /// Ditado que falhou: fica no histórico com o áudio, para o ouvir ou tentar outra vez.
         func recordFailure(_ message: String) {
             failedAudio = (samples, mode, audioSeconds, audioName)

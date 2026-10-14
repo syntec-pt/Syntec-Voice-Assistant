@@ -11,15 +11,32 @@ enum AudioArchive {
         return dir
     }
 
-    /// Grava o áudio e devolve o nome do ficheiro (vazio se estiver desligado ou falhar).
-    static func save(_ samples: [Float], date: Date = .now) -> String {
-        guard Settings.shared.keepAudio, !samples.isEmpty else { return "" }
+    /// Nome do ficheiro para este ditado (vazio se a gravação estiver desligada). Não grava nada.
+    static func reserveName(date: Date = .now) -> String {
+        guard Settings.shared.keepAudio else { return "" }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let m4a = AudioUtils.m4aData(samples)
-        let name = "ditado_\(f.string(from: date))." + (m4a != nil ? "m4a" : "wav")
-        do { try (m4a ?? AudioUtils.wavData(samples)).write(to: folder.appendingPathComponent(name)) }
-        catch { DiagLog.write("áudio: não consegui gravar (\(error.localizedDescription))"); return "" }
-        return name
+        return "ditado_\(f.string(from: date)).m4a"
+    }
+
+    /// Grava o áudio fora do processo principal: converter para m4a pode demorar e nunca pode atrasar o colar.
+    static func writeInBackground(_ samples: [Float], name: String) {
+        guard !name.isEmpty, !samples.isEmpty else { return }
+        let url = folder.appendingPathComponent(name)
+        Task.detached(priority: .utility) {
+            let data = AudioUtils.m4aData(samples) ?? AudioUtils.wavData(samples)
+            do { try data.write(to: url) }
+            catch { await MainActor.run { DiagLog.write("áudio: não consegui gravar (\(error.localizedDescription))") } }
+        }
+    }
+
+    /// O conversor de AAC do macOS demora vários segundos a arrancar da primeira vez: aquece-o ao abrir a app.
+    static func prewarmEncoder() {
+        Task.detached(priority: .utility) {
+            let t = Date()
+            _ = AudioUtils.m4aData([Float](repeating: 0, count: Int(AudioRecorder.sampleRate / 4)))
+            let s = Date().timeIntervalSince(t)
+            await MainActor.run { DiagLog.write(String(format: "áudio: conversor m4a pronto em %.1fs", s)) }
+        }
     }
 
     static func url(_ name: String) -> URL? {
@@ -47,8 +64,11 @@ enum AudioArchive {
     private static var player: AVAudioPlayer?
     private(set) static var playing = ""
 
+    /// Áudio a tocar neste momento (vazio quando acabou).
+    static var nowPlaying: String { player?.isPlaying == true ? playing : "" }
+
     static func togglePlay(_ name: String) {
-        if playing == name { player?.stop(); player = nil; playing = ""; return }
+        if nowPlaying == name { player?.stop(); player = nil; playing = ""; return }
         guard let u = url(name), let p = try? AVAudioPlayer(contentsOf: u) else { return }
         player?.stop()
         player = p; playing = name
