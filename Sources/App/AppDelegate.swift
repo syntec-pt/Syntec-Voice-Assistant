@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupEditMenu()
         applyStatusItemVisibility()
         DataStore.shared.pruneHistory()
+        DataStore.shared.importDictionaryFile()
 
         DiagLog.write("arranque: AX=\(Permissions.accessibility) mic=\(Permissions.microphone.rawValue)")
         let hotkeyOK = Permissions.accessibility && controller.hotkeys.install()

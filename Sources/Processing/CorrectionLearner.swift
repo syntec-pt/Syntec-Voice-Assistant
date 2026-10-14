@@ -2,8 +2,8 @@ import AppKit
 import ApplicationServices
 
 /// Aprende com as correções da pessoa, como o Wispr Flow: depois de colar, observa a caixa de texto
-/// durante algum tempo e, se uma palavra do ditado for trocada por outra parecida ("prescrição" -> "Prescription"),
-/// grava-a no dicionário. Da vez seguinte a grafia certa sai sozinha.
+/// e, mal uma palavra do ditado seja trocada por outra parecida ("prescrição" -> "Prescription") e a pessoa
+/// pare de escrever um instante, grava-a no dicionário. Da vez seguinte a grafia certa sai sozinha.
 /// Só lê a caixa onde colou; nunca lê campos de password.
 @MainActor
 final class CorrectionLearner {
@@ -16,9 +16,15 @@ final class CorrectionLearner {
     private var anchorBefore = ""
     private var anchorAfter = ""
     private var lastEdited: String?
+    private var changedAt = Date()
     private var startedAt = Date()
+    /// O que já foi gravado nesta observação (errado -> certo), para não repetir e para emendar
+    /// quando a pessoa ainda estava a meio da palavra ("Prescri" e logo "Prescription").
+    private var saved: [String: String] = [:]
 
     private let watchSeconds: TimeInterval = 90
+    /// Tempo sem mexer no texto para a correção contar como terminada.
+    private let settleSeconds: TimeInterval = 1.2
     private let anchorLength = 40
 
     /// Chamado logo depois de colar.
@@ -45,8 +51,9 @@ final class CorrectionLearner {
             self.pid = app.processIdentifier
             self.pasted = text
             self.lastEdited = nil
+            self.saved = [:]
             self.startedAt = Date()
-            self.timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self.timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.poll() }
             }
         }
@@ -55,11 +62,17 @@ final class CorrectionLearner {
     /// Termina a observação (novo ditado, tempo esgotado ou a pessoa saiu da caixa) e aprende o que houver.
     func finish() {
         timer?.invalidate(); timer = nil
-        defer { element = nil; lastEdited = nil; pasted = "" }
+        learnNow()
+        element = nil; lastEdited = nil; pasted = ""; saved = [:]
+    }
+
+    /// Grava as correções que ainda não estão gravadas.
+    private func learnNow() {
         guard let edited = lastEdited, edited != pasted else { return }
-        let learned = Self.corrections(from: pasted, to: edited)
-        guard !learned.isEmpty else { return }
-        Self.save(learned)
+        let fresh = Self.corrections(from: pasted, to: edited).filter { saved[$0.wrong] != $0.right }
+        guard !fresh.isEmpty else { return }
+        Self.save(fresh, replacing: saved)
+        for c in fresh { saved[c.wrong] = c.right }
     }
 
     private func poll() {
@@ -82,7 +95,10 @@ final class CorrectionLearner {
             end = r.location
         }
         guard end >= start else { return finish() }
-        lastEdited = ns.substring(with: NSRange(location: start, length: end - start))
+        let now = ns.substring(with: NSRange(location: start, length: end - start))
+        if now != lastEdited { lastEdited = now; changedAt = Date(); return }
+        // O texto parou de mudar: a correção está feita, aprende já.
+        if Date().timeIntervalSince(changedAt) >= settleSeconds { learnNow() }
     }
 
     // MARK: Comparação
@@ -160,10 +176,15 @@ final class CorrectionLearner {
 
     // MARK: Gravar
 
-    private static func save(_ list: [Correction]) {
+    private static func save(_ list: [Correction], replacing previous: [String: String] = [:]) {
         let ctx = DataStore.shared.context
-        let existing = DataStore.shared.dictionary()
+        var existing = DataStore.shared.dictionary()
         for c in list {
+            // Emenda o que foi gravado a meio da palavra nesta mesma correção.
+            if let old = previous[c.wrong], let e = existing.first(where: { $0.term == old }),
+               e.variants.map({ $0.lowercased() }) == [c.wrong.lowercased()] {
+                ctx.delete(e); existing.removeAll { $0 === e }
+            }
             if let e = existing.first(where: { $0.term.lowercased() == c.right.lowercased() }) {
                 if e.term != c.right { e.term = c.right }
                 if c.wrong.lowercased() != c.right.lowercased(),

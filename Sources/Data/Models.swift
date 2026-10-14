@@ -66,6 +66,33 @@ final class DataStore {
     func dictionary() -> [DictionaryEntry] { (try? context.fetch(FetchDescriptor<DictionaryEntry>())) ?? [] }
     func snippets() -> [Snippet] { (try? context.fetch(FetchDescriptor<Snippet>())) ?? [] }
 
+    /// Importa termos de `importar-dicionario.txt` (na pasta da app), uma linha por termo:
+    /// `Termo | variante, variante`. Junta às variantes existentes e renomeia o ficheiro para não repetir.
+    func importDictionaryFile() {
+        let url = AppPaths.support.appendingPathComponent("importar-dicionario.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        var entries = dictionary()
+        var added = 0, merged = 0
+        for line in text.split(whereSeparator: \.isNewline) {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard !l.isEmpty, !l.hasPrefix("#") else { continue }
+            let parts = l.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let term = parts[0]
+            let variants = parts.count > 1 ? parts[1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } : []
+            guard !term.isEmpty else { continue }
+            if let e = entries.first(where: { $0.term.lowercased() == term.lowercased() }) {
+                let new = variants.filter { v in !e.variants.contains { $0.lowercased() == v.lowercased() } }
+                if !new.isEmpty { e.spokenAs = (e.variants + new).joined(separator: ", "); merged += 1 }
+            } else {
+                let e = DictionaryEntry(term: term, spokenAs: variants.joined(separator: ", "))
+                context.insert(e); entries.append(e); added += 1
+            }
+        }
+        try? context.save()
+        try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("importado-\(Int(Date().timeIntervalSince1970)).txt"))
+        DiagLog.write("dicionário: importados \(added) termos novos, \(merged) com variantes novas")
+    }
+
     func addHistory(_ e: HistoryEntry) {
         guard Settings.shared.keepHistory else { return }
         context.insert(e)
