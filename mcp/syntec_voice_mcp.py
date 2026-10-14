@@ -2,7 +2,7 @@
 """MCP do Syntec Voice Assistant: deixa o Claude ler e ensinar a app de ditado.
 
 Lê a base da app (só leitura) e escreve através dos ficheiros importar-*.txt, que a app importa
-sozinha a cada 3 segundos. Sem dependências: protocolo MCP por stdio (JSON-RPC, uma mensagem por linha).
+sozinha em poucos segundos. Sem dependências: protocolo MCP por stdio (JSON-RPC, uma mensagem por linha).
 
 Instalar no Claude Code:  claude mcp add --scope user syntec-voice -- python3 /caminho/mcp/syntec_voice_mcp.py
 """
@@ -37,7 +37,7 @@ def acrescentar(nome, linhas):
     with open(f, "a", encoding="utf-8") as h:
         for l in linhas:
             h.write(l.rstrip("\n") + "\n")
-    for _ in range(20):
+    for _ in range(40):
         time.sleep(0.25)
         if not f.exists():
             return "importado pela app"
@@ -129,7 +129,7 @@ def estilo():
 def definir_estilo(texto):
     f = PASTA / "importar-estilo.txt"
     f.write_text(texto.strip() + "\n", encoding="utf-8")
-    for _ in range(20):
+    for _ in range(40):
         time.sleep(0.25)
         if not f.exists():
             return "preferências de estilo atualizadas na app"
