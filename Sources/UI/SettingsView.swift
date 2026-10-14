@@ -552,6 +552,7 @@ struct HistoryPane: View {
     @ObservedObject var s = Settings.shared
     @Query(sort: \HistoryEntry.date, order: .reverse) private var items: [HistoryEntry]
     @State private var page = 0
+    @State private var playing = ""
     private let pageSize = 5
 
     /// Só os ditados de hoje (a contar da meia-noite), do mais recente para o mais antigo.
@@ -563,7 +564,7 @@ struct HistoryPane: View {
         let current = min(page, pages - 1)
         let slice = all.dropFirst(current * pageSize).prefix(pageSize)
 
-        PaneHeader(title: "Histórico", subtitle: "Os ditados de hoje. Fica só neste Mac e o áudio nunca é guardado.")
+        PaneHeader(title: "Histórico", subtitle: "Os ditados de hoje. Fica só neste Mac; o áudio é apagado ao fim de \(s.audioRetentionHours) h.")
         Card(title: "GASTO E TEMPOS") {
             let month = items.filter { Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
             let withTimes = all.filter { $0.transcribeSeconds > 0 }
@@ -584,11 +585,23 @@ struct HistoryPane: View {
                         Text(it.date.formatted(date: .omitted, time: .shortened)).font(.sy(12)).foregroundStyle(Sy.t3)
                         if !it.appName.isEmpty { Text(it.appName).font(.sy(12)).foregroundStyle(Sy.t3) }
                         Spacer()
-                        Button("Copiar") {
-                            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(it.finalText, forType: .string)
-                        }.buttonStyle(.borderless)
+                        if AudioArchive.url(it.audioFile) != nil {
+                            Button(playing == it.audioFile ? "Parar" : "Ouvir") {
+                                AudioArchive.togglePlay(it.audioFile); playing = AudioArchive.playing
+                            }.buttonStyle(.borderless)
+                            Button("Guardar áudio…") { AudioArchive.saveCopy(it.audioFile) }.buttonStyle(.borderless)
+                        }
+                        if !it.finalText.isEmpty {
+                            Button("Copiar") {
+                                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(it.finalText, forType: .string)
+                            }.buttonStyle(.borderless)
+                        }
                     }
-                    Text(it.finalText).font(.sy(13)).textSelection(.enabled)
+                    if it.finalText.isEmpty {
+                        Text(it.cleanupEngine).font(.sy(13)).foregroundStyle(Sy.t3)
+                    } else {
+                        Text(it.finalText).font(.sy(13)).textSelection(.enabled)
+                    }
                     Text("\(it.transcriptionEngine) · \(it.cleanupEngine) · " + (it.transcribeSeconds > 0 ? "transcrição \(Self.secs(it.transcribeSeconds)), " : "") + "total \(Self.secs(it.processingSeconds))" + (it.costUSD > 0 ? " · \(Self.usd(it.costUSD))" : ""))
                         .font(.sy(10.5)).foregroundStyle(Sy.t4)
                 }
@@ -608,6 +621,9 @@ struct HistoryPane: View {
             Toggle("Guardar histórico", isOn: $s.keepHistory)
             Stepper("Apagar ao fim de \(s.historyRetentionDays) dias", value: $s.historyRetentionDays, in: 1...365)
             Button("Apagar todo o histórico", role: .destructive) { DataStore.shared.clearHistory(); page = 0 }
+            Toggle("Guardar o áudio dos ditados (para ouvir ou descarregar)", isOn: $s.keepAudio)
+            Stepper("Apagar os áudios ao fim de \(s.audioRetentionHours) h", value: $s.audioRetentionHours, in: 1...168)
+            Button("Abrir a pasta dos áudios") { NSWorkspace.shared.open(AudioArchive.folder) }
         }
     }
 }

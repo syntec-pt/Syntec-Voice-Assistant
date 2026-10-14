@@ -40,6 +40,13 @@ enum Prompts {
         if !style.isEmpty {
             s += "\n\nPreferências de estilo da pessoa: \(style)"
         }
+        let examples = CorrectionLearner.styleExamples
+        if !examples.isEmpty {
+            s += "\n\nCorreções que a pessoa fez a textos limpos por ti antes (antes -> depois). Segue o mesmo gosto em pontuação, palavras e formato, sem copiar o conteúdo:"
+            for e in examples.suffix(6) {
+                s += "\n- \"\(e.before.prefix(300))\" -> \"\(e.after.prefix(300))\""
+            }
+        }
         return s
     }
 

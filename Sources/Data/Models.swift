@@ -15,15 +15,17 @@ import SwiftData
     // Campos com valor por omissão: a migração leve do SwiftData preenche-os nos registos antigos.
     var transcribeSeconds: Double = 0
     var costUSD: Double = 0
+    /// Ficheiro em Audios/ (vazio se não foi guardado ou já foi apagado).
+    var audioFile: String = ""
 
     init(date: Date = .now, appName: String, bundleID: String, mode: String, rawText: String, finalText: String,
          transcriptionEngine: String, cleanupEngine: String, audioSeconds: Double, processingSeconds: Double,
-         transcribeSeconds: Double = 0, costUSD: Double = 0) {
+         transcribeSeconds: Double = 0, costUSD: Double = 0, audioFile: String = "") {
         self.date = date; self.appName = appName; self.bundleID = bundleID; self.mode = mode
         self.rawText = rawText; self.finalText = finalText
         self.transcriptionEngine = transcriptionEngine; self.cleanupEngine = cleanupEngine
         self.audioSeconds = audioSeconds; self.processingSeconds = processingSeconds
-        self.transcribeSeconds = transcribeSeconds; self.costUSD = costUSD
+        self.transcribeSeconds = transcribeSeconds; self.costUSD = costUSD; self.audioFile = audioFile
     }
 }
 
@@ -118,6 +120,15 @@ final class DataStore {
         try? context.save()
         try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("importado-\(Int(Date().timeIntervalSince1970)).txt"))
         DiagLog.write("snippets: importados \(n)")
+    }
+
+    /// `importar-estilo.txt`: substitui as preferências de estilo (Definições > Contexto) pelo conteúdo do ficheiro.
+    func importStyleFile() {
+        let url = AppPaths.support.appendingPathComponent("importar-estilo.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        Settings.shared.personalStyle = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("importado-\(Int(Date().timeIntervalSince1970)).txt"))
+        DiagLog.write("estilo: preferências atualizadas (\(text.count) caracteres)")
     }
 
     func addHistory(_ e: HistoryEntry) {

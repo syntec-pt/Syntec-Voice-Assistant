@@ -46,7 +46,7 @@ final class CorrectionLearner {
                 return
             }
             let ns = read.text as NSString
-            let r = ns.range(of: Self.norm(text), options: .backwards)
+            let r = Self.locate(Self.norm(text), in: read.text)
             guard r.location != NSNotFound else {
                 DiagLog.write("aprender: o texto colado não aparece na caixa de \(app.localizedName ?? "?") (\(ns.length) caracteres lidos a partir de \(read.offset))")
                 return
@@ -73,6 +73,7 @@ final class CorrectionLearner {
     func finish() {
         timer?.invalidate(); timer = nil
         learnNow()
+        if let edited = lastEdited { Self.keepStyleExample(before: pasted, after: edited) }
         element = nil; lastEdited = nil; pasted = ""; saved = [:]
     }
 
@@ -207,6 +208,27 @@ final class CorrectionLearner {
         return false
     }
 
+    // MARK: Estilo
+
+    static let styleKey = "styleExamples"
+
+    /// Guarda as últimas correções feitas a textos colados (antes -> depois), para a IA da limpeza
+    /// seguir o gosto da pessoa: pontuação, palavras que prefere, como organiza listas.
+    static func keepStyleExample(before: String, after: String) {
+        let a = before.trimmingCharacters(in: .whitespacesAndNewlines), b = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard a != b, words(a).count >= 4, !b.isEmpty, a.count <= 1500,
+              Double(b.count) > 0.5 * Double(a.count), Double(b.count) < 2 * Double(a.count) else { return }
+        var list = UserDefaults.standard.array(forKey: styleKey) as? [[String]] ?? []
+        list.removeAll { $0.first == a }
+        list.append([a, b])
+        UserDefaults.standard.set(Array(list.suffix(6)), forKey: styleKey)
+        DiagLog.write("estilo: guardado um exemplo de correção (\(list.suffix(6).count) no total)")
+    }
+
+    static var styleExamples: [(before: String, after: String)] {
+        (UserDefaults.standard.array(forKey: styleKey) as? [[String]] ?? []).compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    }
+
     // MARK: Gravar
 
     private static func save(_ list: [Correction], replacing previous: [String: String] = [:]) {
@@ -254,6 +276,16 @@ final class CorrectionLearner {
         guard AXUIElementCopyParameterizedAttributeValue(el, kAXStringForRangeParameterizedAttribute as CFString, rv, &out) == .success,
               let str = out as? String else { return nil }
         return (norm(str), lo)
+    }
+
+    /// Onde está o texto colado, aceitando que a app troque quebras de linha e espaços (o Claude troca).
+    nonisolated static func locate(_ text: String, in value: String) -> NSRange {
+        let ns = value as NSString
+        let exact = ns.range(of: text, options: .backwards)
+        if exact.location != NSNotFound { return exact }
+        let parts = text.split(whereSeparator: { $0.isWhitespace }).map { NSRegularExpression.escapedPattern(for: String($0)) }
+        guard !parts.isEmpty, let re = try? NSRegularExpression(pattern: parts.joined(separator: "\\s+")) else { return exact }
+        return re.matches(in: value, range: NSRange(location: 0, length: ns.length)).last?.range ?? exact
     }
 
     /// Espaços não separáveis (que alguns editores põem) contam como espaços normais.

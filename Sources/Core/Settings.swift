@@ -110,6 +110,8 @@ final class Settings: ObservableObject {
     @Published var playSounds: Bool { didSet { d.set(playSounds, forKey: "playSounds") } }
     @Published var keepHistory: Bool { didSet { d.set(keepHistory, forKey: "keepHistory") } }
     @Published var learnFromCorrections: Bool { didSet { d.set(learnFromCorrections, forKey: "learnFromCorrections") } }
+    @Published var keepAudio: Bool { didSet { d.set(keepAudio, forKey: "keepAudio") } }
+    @Published var audioRetentionHours: Int { didSet { d.set(audioRetentionHours, forKey: "audioRetentionHours") } }
     @Published var historyRetentionDays: Int { didSet { d.set(historyRetentionDays, forKey: "historyRetentionDays") } }
     @Published var restoreClipboard: Bool { didSet { d.set(restoreClipboard, forKey: "restoreClipboard") } }
     @Published var claudeModel: String { didSet { d.set(claudeModel, forKey: "claudeModel") } }
@@ -177,6 +179,8 @@ final class Settings: ObservableObject {
         playSounds = b("playSounds", true)
         keepHistory = b("keepHistory", true)
         learnFromCorrections = b("learnFromCorrections", true)
+        keepAudio = b("keepAudio", true)
+        audioRetentionHours = d.object(forKey: "audioRetentionHours") == nil ? 24 : d.integer(forKey: "audioRetentionHours")
         historyRetentionDays = d.object(forKey: "historyRetentionDays") == nil ? 30 : d.integer(forKey: "historyRetentionDays")
         restoreClipboard = b("restoreClipboard", true)
         claudeModel = s("claudeModel", "claude-haiku-5-5")

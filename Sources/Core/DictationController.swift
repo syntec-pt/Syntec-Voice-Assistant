@@ -27,7 +27,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private var resetTask: Task<Void, Never>?
     private var pipelineTask: Task<Void, Never>?
     /// Áudio do último ditado que falhou, para "Tentar outra vez" sem voltar a falar.
-    private(set) var failedAudio: (samples: [Float], mode: DictationMode, seconds: Double)?
+    private(set) var failedAudio: (samples: [Float], mode: DictationMode, seconds: Double, file: String)?
     var canRetry: Bool { failedAudio != nil }
     // Transcrição por pedaços enquanto a pessoa fala.
     private var chunkTimer: Timer?
@@ -122,6 +122,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let mode = self.mode
         let tEnd = Date()
         let pending = chunkTasks, start = chunkStart, failed = chunkFailed
+        var chunkSeconds: Double? = nil
         chunkTasks = []; chunkStart = 0; chunkFailed = false
         pipelineTask = Task {
             let ctx = await contextTask?.value
@@ -135,12 +136,14 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                     var parts: [String] = []
                     for t in pending + [tailTask] { parts.append(try await t.value) }
                     pre = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
+                    chunkSeconds = Date().timeIntervalSince(tEnd)
                     DiagLog.write(String(format: "tempo: %d pedaços, último pronto %.2fs depois de largar", pending.count + 1, Date().timeIntervalSince(tEnd)))
                 } catch {
                     DiagLog.write("pedaços: falhou (\(error.localizedDescription)), a transcrever tudo de uma vez")
                 }
             }
-            await runPipeline(samples: samples, mode: mode, context: ctx, audioSeconds: audioSeconds, pretranscribed: pre)
+            await runPipeline(samples: samples, mode: mode, context: ctx, audioSeconds: audioSeconds, pretranscribed: pre,
+                              pretranscribeSeconds: chunkSeconds)
         }
     }
 
@@ -149,12 +152,23 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     struct PipelineResult { var raw = ""; var final = ""; var transcriptionEngine = ""; var processor = ""; var transcribeSeconds = 0.0; var totalSeconds = 0.0; var error: String? }
 
     @discardableResult
-    func runPipeline(samples: [Float], mode: DictationMode, context: DictationContext?, audioSeconds: Double, dryRun: Bool = false, pretranscribed: String? = nil) async -> PipelineResult {
+    func runPipeline(samples: [Float], mode: DictationMode, context: DictationContext?, audioSeconds: Double, dryRun: Bool = false,
+                     pretranscribed: String? = nil, pretranscribeSeconds: Double? = nil, audioFile: String? = nil) async -> PipelineResult {
         var result = PipelineResult()
         let started = Date()
         let s = Settings.shared
         let store = DataStore.shared
         if pretranscribed == nil, !dryRun { CostMeter.shared.reset() }
+        let audioName = dryRun ? "" : (audioFile ?? AudioArchive.save(samples))
+        /// Ditado que falhou: fica no histórico com o áudio, para o ouvir ou tentar outra vez.
+        func recordFailure(_ message: String) {
+            failedAudio = (samples, mode, audioSeconds, audioName)
+            store.addHistory(HistoryEntry(appName: context?.appName ?? "", bundleID: context?.bundleID ?? "", mode: mode.rawValue,
+                                          rawText: "", finalText: "", transcriptionEngine: "", cleanupEngine: "Falhou: " + message,
+                                          audioSeconds: audioSeconds, processingSeconds: Date().timeIntervalSince(started),
+                                          costUSD: CostMeter.shared.value, audioFile: audioName))
+            fail(message)
+        }
         let dict = TestOverrides.dictionary ?? store.dictionary().map { (term: $0.term, variants: $0.variants) }
         let snippets = TestOverrides.snippets ?? store.snippets().map { (trigger: $0.trigger, expansion: $0.expansion) }
         var vocabulary = dict.map(\.term)
@@ -167,12 +181,12 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             else { (raw, engineName) = try await transcribe(samples: samples, vocabulary: vocabulary) }
         } catch {
             result.error = "Transcrição: \(error.localizedDescription)"
-            if !dryRun { failedAudio = (samples, mode, audioSeconds); fail(result.error!) }
+            if !dryRun, !Task.isCancelled { recordFailure(result.error!) }
             return result
         }
-        let tTranscribe = Date().timeIntervalSince(started)
+        let tTranscribe = pretranscribeSeconds ?? Date().timeIntervalSince(started)
         let cleanedRaw = TranscriptCleaner.clean(raw)
-        guard !cleanedRaw.isEmpty else { result.error = "Não percebi nada."; if !dryRun { fail("Não percebi nada. Tenta outra vez.") }; return result }
+        guard !cleanedRaw.isEmpty else { result.error = "Não percebi nada."; if !dryRun { recordFailure("Não percebi nada. Tenta outra vez.") }; return result }
         result.raw = cleanedRaw; result.transcriptionEngine = engineName; result.transcribeSeconds = tTranscribe
 
         // 2. Processamento
@@ -188,7 +202,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                 final = LocalRules.stripWrapping(out); processorName = name
             } catch {
                 result.error = "Modo comando: \(error.localizedDescription)"
-                if !dryRun { failedAudio = (samples, mode, audioSeconds); fail(result.error!) }
+                if !dryRun, !Task.isCancelled { recordFailure(result.error!) }
                 return result
             }
         } else {
@@ -228,7 +242,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         store.addHistory(HistoryEntry(appName: context?.appName ?? "", bundleID: context?.bundleID ?? "", mode: mode.rawValue,
                                       rawText: cleanedRaw, finalText: final, transcriptionEngine: engineName,
                                       cleanupEngine: processorName, audioSeconds: audioSeconds, processingSeconds: total,
-                                      transcribeSeconds: tTranscribe, costUSD: CostMeter.shared.value))
+                                      transcribeSeconds: tTranscribe, costUSD: CostMeter.shared.value, audioFile: audioName))
         failedAudio = nil
         if canPaste, mode != .command { CorrectionLearner.shared.watch(pasted: final) }
         DiagLog.write("ditado: colado (\(engineName) + \(processorName), \(String(format: "%.1f", total)) s)")
@@ -322,7 +336,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             let ctx = await Task.detached(priority: .userInitiated) {
                 ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
             }.value
-            await runPipeline(samples: f.samples, mode: f.mode, context: ctx, audioSeconds: f.seconds)
+            await runPipeline(samples: f.samples, mode: f.mode, context: ctx, audioSeconds: f.seconds, audioFile: f.file)
         }
     }
 

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     private let controller = DictationController.shared
+    private var lastPrune = Date()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
@@ -16,6 +17,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DataStore.shared.pruneHistory()
         DataStore.shared.importDictionaryFile()
         DataStore.shared.importSnippetsFile()
+        DataStore.shared.importStyleFile()
+        AudioArchive.prune()
+        // Ficheiros de importação (do MCP ou à mão) entram sem reiniciar; os áudios velhos saem de hora a hora.
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                DataStore.shared.importDictionaryFile()
+                DataStore.shared.importSnippetsFile()
+                DataStore.shared.importStyleFile()
+                guard let self, Date().timeIntervalSince(self.lastPrune) > 3600 else { return }
+                self.lastPrune = Date()
+                AudioArchive.prune(); DataStore.shared.pruneHistory()
+            }
+        }
 
         DiagLog.write("arranque: AX=\(Permissions.accessibility) mic=\(Permissions.microphone.rawValue)")
         let hotkeyOK = Permissions.accessibility && controller.hotkeys.install()

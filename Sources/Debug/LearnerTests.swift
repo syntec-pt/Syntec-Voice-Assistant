@@ -38,6 +38,12 @@ enum LearnerTests {
             ok = ok && pass
             print("\(pass ? "OK   " : "FALHA") aproximação: \(input) -> \(got)")
         }
+        let caixa = "Olá\n\nPrimeiro vamos ver os criativos.\nSegundo o orçamento. Fim"
+        let colado = "Primeiro vamos ver os criativos. Segundo o orçamento."
+        let r = CorrectionLearner.locate(colado, in: caixa)
+        let found = r.location != NSNotFound && (caixa as NSString).substring(with: r).hasPrefix("Primeiro") && (caixa as NSString).substring(with: r).hasSuffix("orçamento.")
+        ok = ok && found
+        print("\(found ? "OK   " : "FALHA") texto colado encontrado com quebras de linha trocadas")
         print(ok ? "TODOS OS TESTES PASSARAM" : "TESTES A FALHAR")
         return ok
     }
