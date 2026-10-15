@@ -112,3 +112,23 @@ enum MeetingAudioName {
         return Metadata(meetingID: id, source: source, start: Double(a) / 1000, end: Double(b) / 1000)
     }
 }
+
+/// Compara só fontes distintas com mais de metade do bloco mais curto em comum no tempo.
+enum MeetingEcho {
+    static func isEcho(mic: MeetingTranscriptItem, system: MeetingTranscriptItem) -> Bool {
+        guard mic.source == .microphone, system.source == .system else { return false }
+        let duration = min(mic.end - mic.start, system.end - system.start)
+        let overlap = min(mic.end, system.end) - max(mic.start, system.start)
+        guard duration > 0, overlap > duration * 0.5 else { return false }
+        let a = words(mic.text), b = words(system.text)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return Double(a.intersection(b).count) / Double(min(a.count, b.count)) >= 0.6
+    }
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+    }
+}
+
+enum MeetingLiveText {
+    static func hasLetters(_ text: String) -> Bool { text.contains(where: \.isLetter) }
+}

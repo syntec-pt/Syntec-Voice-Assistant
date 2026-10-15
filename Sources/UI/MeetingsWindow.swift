@@ -17,6 +17,8 @@ struct MeetingsView: View {
                     .buttonStyle(SyFilledStyle()).disabled(!controller.canStart)
                 Toggle("Detetar reuniões automaticamente", isOn: $settings.detectMeetings)
                     .toggleStyle(SyToggleStyle())
+                Toggle("Sugerir respostas durante a reunião", isOn: $settings.suggestMeetingReplies)
+                    .toggleStyle(SyToggleStyle())
                 if meetings.isEmpty { Text("As tuas reuniões ficam aqui.").font(.sy(12)).foregroundStyle(Sy.t3) }
                 List(selection: $selection) {
                     ForEach(days, id: \.self) { day in
@@ -89,7 +91,7 @@ private struct MeetingDetail: View {
                            sort: \MeetingGeneratedNotes.createdAt, order: .reverse)
     }
     private var isCurrent: Bool { controller.current?.id == meeting.id }
-    private var live: Bool { isCurrent && controller.blocksDictation }
+    private var live: Bool { isCurrent && controller.isActive }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
@@ -216,7 +218,7 @@ private struct MeetingTranscriptView: View {
         var start: Double { switch self { case .segment(let s): return s.start; case .gap(let g): return g.start } }
     }
     private var rows: [Row] {
-        (segments.map(Row.segment) + gaps.map(Row.gap)).sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        (segments.filter { $0.failure != "eco das colunas" }.map(Row.segment) + gaps.map(Row.gap)).sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
     }
     private var revision: String {
         segments.map { "\($0.audioFile):\($0.status):\($0.text.count)" }.joined(separator: "|") + "\(gaps.count)"
@@ -235,7 +237,7 @@ private struct MeetingTranscriptView: View {
                                 switch row {
                                 case .segment(let segment): MeetingBubble(segment: segment)
                                 case .gap(let gap):
-                                    Text("Sem gravação · \(MeetingTimeline.time(gap.start)) a \(gap.end.map(MeetingTimeline.time) ?? "agora") · \(gap.reason)\(gap.source == "microphone" ? " · Eu" : (gap.source == "system" ? " · Outros" : ""))")
+                                    Text("\(gap.reason == "Ditado" ? "Sem transcrição" : "Sem gravação") · \(MeetingTimeline.time(gap.start)) a \(gap.end.map(MeetingTimeline.time) ?? "agora") · \(gap.reason)\(gap.source == "microphone" ? " · Eu" : (gap.source == "system" ? " · Outros" : ""))")
                                         .font(.sy(11)).foregroundStyle(Sy.t3).frame(maxWidth: .infinity).padding(.vertical, 8)
                                 }
                             }

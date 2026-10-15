@@ -28,11 +28,24 @@ struct MeetingDependencies {
         if dictation.isBusy { return "Espera que o ditado termine." }
         if case .recording = dictation.phase { return "Termina o ditado antes de iniciar uma reunião." }
         let allowed = Permissions.microphone == .authorized ? true : await Permissions.requestMicrophone()
+        if dictation.isBusy { return "Espera que o ditado termine." }
+        if case .recording = dictation.phase { return "Termina o ditado antes de iniciar uma reunião." }
         guard allowed else { return "Autoriza o microfone nas Definições do Sistema para gravar a reunião." }
         guard Keychain.get(.openrouter) != nil else { return "Falta a chave do OpenRouter nas definições." }
         return nil
     }
-    var outputRunning: () -> Bool = { MeetingAudioProcesses.outputIsRunning() }
+    var liveRepliesEnabled: () -> Bool = { Settings.shared.suggestMeetingReplies }
+    var replyNow: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    var replyWait: (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1e9)) }
+    var reply: MeetingLiveReplies.Complete = { system, user in
+        let meter = CostMeter()
+        let processor = OpenRouterProcessor(model: "anthropic/claude-haiku-5.5", providerOverride: "google-vertex/europe",
+            strictProvider: true, maxTokens: 320, costMeter: meter)
+        let text = try await processor.complete(system: system, user: user)
+        return MeetingLiveReplyResult(text: text, costUSD: meter.value)
+    }
+    var presentReply: (String, String) -> Void = { MeetingReplyPanel.shared.show(question: $0, answer: $1) }
+    var hideReply: () -> Void = { MeetingReplyPanel.shared.hide() }
     /// Transcrição ao vivo do som do Mac, no próprio Mac. Os testes sem interface desligam-na.
     var liveTranscription: () -> Bool = { true }
 }

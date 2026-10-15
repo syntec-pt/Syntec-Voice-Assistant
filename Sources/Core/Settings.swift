@@ -106,6 +106,7 @@ final class Settings: ObservableObject {
     @Published var alwaysShowBar: Bool { didSet { d.set(alwaysShowBar, forKey: "alwaysShowBar") } }
     @Published var barPosition: BarPosition { didSet { d.set(barPosition.rawValue, forKey: "barPosition") } }
     @Published var showMenuBarIcon: Bool { didSet { d.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
+    @Published var microphoneUID: String { didSet { d.set(microphoneUID, forKey: "microphoneUID") } }
     @Published var muteWhileDictating: Bool { didSet { d.set(muteWhileDictating, forKey: "muteWhileDictating") } }
     @Published var playSounds: Bool { didSet { d.set(playSounds, forKey: "playSounds") } }
     @Published var keepHistory: Bool { didSet { d.set(keepHistory, forKey: "keepHistory") } }
@@ -126,6 +127,7 @@ final class Settings: ObservableObject {
     @Published var openRouterTranscribeProvider: String { didSet { d.set(openRouterTranscribeProvider, forKey: "openRouterTranscribeProvider") } }
     @Published var openRouterTranscribeModel: String { didSet { d.set(openRouterTranscribeModel, forKey: "openRouterTranscribeModel") } }
     @Published var openAIChatModel: String { didSet { d.set(openAIChatModel, forKey: "openAIChatModel") } }
+    @Published var suggestMeetingReplies: Bool { didSet { d.set(suggestMeetingReplies, forKey: "suggestMeetingReplies") } }
     @Published var detectMeetings: Bool { didSet { d.set(detectMeetings, forKey: "detectMeetings") } }
     @Published var onboardingDone: Bool { didSet { d.set(onboardingDone, forKey: "onboardingDone") } }
 
@@ -176,6 +178,7 @@ final class Settings: ObservableObject {
         alwaysShowBar = b("alwaysShowBar", true)
         barPosition = BarPosition(rawValue: s("barPosition", "right")) ?? .right
         showMenuBarIcon = b("showMenuBarIcon", true)
+        microphoneUID = s("microphoneUID", "")
         muteWhileDictating = b("muteWhileDictating", true)
         playSounds = b("playSounds", true)
         keepHistory = b("keepHistory", true)
@@ -195,6 +198,7 @@ final class Settings: ObservableObject {
         openRouterCommandModel = s("openRouterCommandModel", "anthropic/claude-haiku-5.5")
         openRouterTranscribeProvider = s("openRouterTranscribeProvider", "groq")
         openRouterTranscribeModel = s("openRouterTranscribeModel", "openai/whisper-large-v3-turbo")
+        suggestMeetingReplies = b("suggestMeetingReplies", false)
         detectMeetings = b("detectMeetings", true)
         onboardingDone = b("onboardingDone", false)
     }

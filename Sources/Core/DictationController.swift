@@ -19,7 +19,10 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     @Published private(set) var lastTimings: String = ""
 
     let hotkeys = HotkeyMonitor()
-    private let recorder = AudioRecorder()
+    private let recorder: any DictationRecording
+    private let meetingAudio: DictationMeetingAudio
+    private let showOverlay: @MainActor () -> Void
+    private let hideOverlay: @MainActor () -> Void
     private var context: DictationContext?
     private var contextTask: Task<DictationContext, Never>?
     private var recordStart = Date()
@@ -38,7 +41,11 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     var isBusy: Bool { if case .processing = phase { return true }; return false }
 
-    private init() {
+    init(recorder: any DictationRecording = AudioRecorder(), meetingAudio: DictationMeetingAudio? = nil,
+         showOverlay: @escaping @MainActor () -> Void = { OverlayController.shared.show() },
+         hideOverlay: @escaping @MainActor () -> Void = { OverlayController.shared.hide() }) {
+        self.recorder = recorder; self.meetingAudio = meetingAudio ?? DictationMeetingAudio()
+        self.showOverlay = showOverlay; self.hideOverlay = hideOverlay
         hotkeys.delegate = self
         recorder.onLevel = { [weak self] l in
             Task { @MainActor in self?.level = l }
@@ -74,16 +81,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     // MARK: Ciclo
 
     func begin(mode: DictationMode) {
-        guard !MeetingController.shared.blocksDictation else {
-            resetTask?.cancel()
-            phase = .failed("Ditado indisponível durante a reunião.")
-            OverlayController.shared.show()
-            scheduleReset(after: 4)
-            hotkeys.reset()
-            return
-        }
         DiagLog.write("ditado: início (\(mode.rawValue))")
         guard !isBusy else { DiagLog.write("ditado: ignorado, ainda a processar o anterior"); return }
+        if case .recording = phase { return }
         resetTask?.cancel()
         CorrectionLearner.shared.finish()
         self.mode = mode
@@ -92,6 +92,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         contextTask = Task.detached(priority: .userInitiated) {
             ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
         }
+        meetingAudio.begin()
         do {
             try recorder.start()
         } catch {
@@ -106,22 +107,22 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         phase = .recording(mode)
         Sounds.play(.start)
         // Silencia depois do som de início, para ele ainda se ouvir.
-        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if case .recording = self.phase { SystemAudio.mute() } } }
-        OverlayController.shared.show()
+        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if case .recording = self.phase { self.meetingAudio.muteIfAllowed() } } }
+        showOverlay()
     }
 
     func cancel() {
         DiagLog.write("ditado: cancelado")
-        SystemAudio.restore()
         stopChunking(discard: true)
         _ = recorder.stop()
+        meetingAudio.end()
         contextTask?.cancel()
         // Esc durante "a processar": o resultado deixa de ser colado.
         pipelineTask?.cancel(); pipelineTask = nil
         hotkeys.reset()
         phase = .idle
         level = 0
-        OverlayController.shared.hide()
+        hideOverlay()
     }
 
     func finish() {
@@ -130,7 +131,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let samples = recorder.stop()
         level = 0
         hotkeys.reset()
-        SystemAudio.restore()
+        meetingAudio.end()
         Sounds.play(.stop)
         let audioSeconds = AudioUtils.duration(samples)
         DiagLog.write(String(format: "ditado: fim, %.1f s de áudio, nível %.4f", audioSeconds, AudioUtils.rms(samples)))
@@ -360,13 +361,12 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     /// Volta a processar o áudio do último ditado que falhou, no sítio onde o cursor está agora.
     func retryLast() {
-        guard !MeetingController.shared.blocksDictation else { begin(mode: .handsFree); return }
         guard let f = failedAudio, !isBusy else { return }
         if case .recording = phase { return }
         resetTask?.cancel()
         DiagLog.write("ditado: a tentar outra vez (\(String(format: "%.1f", f.seconds)) s de áudio)")
         phase = .processing(f.mode)
-        OverlayController.shared.show()
+        showOverlay()
         let s = Settings.shared
         pipelineTask = Task {
             let ctx = await Task.detached(priority: .userInitiated) {
@@ -380,17 +380,17 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     func notify(_ message: String) {
         guard case .idle = phase else { return }
         phase = .done(message)
-        OverlayController.shared.show()
+        showOverlay()
         scheduleReset(after: 2.5)
     }
 
     private func fail(_ message: String) {
         // Cancelado com Esc: o erro do pedido interrompido não interessa à pessoa.
         if Task.isCancelled { return }
-        SystemAudio.restore()
+        meetingAudio.end()
         DiagLog.write("ditado: ERRO \(message)")
         phase = .failed(message)
-        OverlayController.shared.show()
+        showOverlay()
         // Erros ficam mais tempo à vista (a HIG desaconselha avisos que somem depressa).
         scheduleReset(after: 6)
     }
@@ -402,7 +402,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             guard !Task.isCancelled else { return }
             if case .recording = phase { return }
             phase = .idle
-            OverlayController.shared.hide()
+            hideOverlay()
         }
     }
 }

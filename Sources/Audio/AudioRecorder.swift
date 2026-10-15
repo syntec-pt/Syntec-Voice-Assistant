@@ -1,7 +1,15 @@
 import AVFoundation
 
 /// Captura o microfone e converte para 16 kHz mono Float32 (o formato que o Whisper espera).
-final class AudioRecorder {
+protocol DictationRecording: AnyObject {
+    var onLevel: ((Float) -> Void)? { get set }
+    var sampleCount: Int { get }
+    func start() throws
+    func stop() -> [Float]
+    func slice(_ range: Range<Int>) -> [Float]
+}
+
+final class AudioRecorder: DictationRecording {
     static let sampleRate: Double = 16_000
     private let engine = AVAudioEngine()
     private var converter: AVAudioConverter?
@@ -16,6 +24,7 @@ final class AudioRecorder {
     func start() throws {
         lock.lock(); samples.removeAll(keepingCapacity: true); lock.unlock()
         let input = engine.inputNode
+        try MicrophoneDevices.configure(input)
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0 else { throw NSError(domain: "Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "Nenhum microfone disponível."]) }
         converter = AVAudioConverter(from: inFormat, to: target)
@@ -23,7 +32,11 @@ final class AudioRecorder {
             self?.process(buffer)
         }
         engine.prepare()
-        try engine.start()
+        do { try engine.start() }
+        catch {
+            input.removeTap(onBus: 0); engine.stop(); converter = nil
+            throw error
+        }
         isRunning = true
     }
 

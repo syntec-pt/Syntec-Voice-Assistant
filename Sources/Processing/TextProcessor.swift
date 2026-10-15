@@ -86,13 +86,15 @@ struct OpenRouterProcessor: TextProcessor {
     var model: String = Settings.shared.openRouterModel
     var providerOverride: String? = nil
     var strictProvider = false
+    var maxTokens = 4000
+    var costMeter: CostMeter? = .shared
     var name: String { "OpenRouter \(model)" }
 
     func complete(system: String, user: String) async throws -> String {
         let p = (providerOverride ?? Settings.shared.openRouterCleanupProvider).trimmingCharacters(in: .whitespaces)
         return try await OpenRouter.chat(model: model, messages: [
             ["role": "system", "content": system], ["role": "user", "content": user],
-        ], provider: p.isEmpty ? nil : p, allowFallbacks: !strictProvider)
+        ], maxTokens: maxTokens, provider: p.isEmpty ? nil : p, allowFallbacks: !strictProvider, costMeter: costMeter)
     }
 }
 
@@ -113,7 +115,7 @@ final class CostMeter: @unchecked Sendable {
 }
 
 enum OpenRouter {
-    static func chat(model: String, messages: [[String: Any]], maxTokens: Int = 4000, provider: String? = nil, allowFallbacks: Bool = true) async throws -> String {
+    static func chat(model: String, messages: [[String: Any]], maxTokens: Int = 4000, provider: String? = nil, allowFallbacks: Bool = true, costMeter: CostMeter? = .shared) async throws -> String {
         guard let key = Keychain.get(.openrouter) else { throw EngineError("Falta a chave do OpenRouter.") }
         var req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
         req.httpMethod = "POST"
@@ -136,7 +138,7 @@ enum OpenRouter {
         guard status == 200 else {
             throw EngineError("OpenRouter devolveu \(status): \(String(data: data, encoding: .utf8)?.prefix(300) ?? "")")
         }
-        CostMeter.shared.add(json: data)
+        costMeter?.add(json: data)
         struct R: Decodable { struct C: Decodable { struct M: Decodable { let content: String? }; let message: M }; let choices: [C] }
         let text = try JSONDecoder().decode(R.self, from: data).choices.first?.message.content ?? ""
         guard !text.isEmpty else { throw EngineError("O OpenRouter não devolveu texto.") }

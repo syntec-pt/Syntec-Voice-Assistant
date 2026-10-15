@@ -12,12 +12,15 @@ if CommandLine.arguments.contains("--test-statusicon") {
     exit(0)
 } else if CommandLine.arguments.contains("--test-meeting") {
     let coreOK = MeetingTests.run()
+    let microphoneOK = MicrophoneTests.run()
     let storeOK = MainActor.assumeIsolated { MeetingStoreTests.run() }
     MainActor.assumeIsolated {
         _ = Task { @MainActor in
             let audioOK = await MeetingAudioTests.run()
             let lifecycleOK = await MeetingLifecycleTests.run()
-            exit(coreOK && storeOK && audioOK && lifecycleOK ? 0 : 1)
+            let echoOK = await MeetingEchoTests.run(folder: FileManager.default.temporaryDirectory)
+            let repliesOK = await MeetingReplyTests.run()
+            exit(coreOK && microphoneOK && storeOK && audioOK && lifecycleOK && repliesOK && echoOK ? 0 : 1)
         }
     }
     RunLoop.main.run()

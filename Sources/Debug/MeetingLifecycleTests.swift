@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import SwiftData
 
-private final class MeetingFakeCapture: MeetingCapture {
+final class MeetingFakeCapture: MeetingCapture {
     var onInterruption: (() -> Void)?
     private(set) var writer: MeetingAudioWriter?
     private let onStart: () throws -> Void
@@ -23,19 +23,19 @@ enum MeetingLifecycleTests {
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         catch { print("FALHA pasta de testes: \(error)"); return false }
         defer { try? FileManager.default.removeItem(at: folder) }
+        check(await silence(folder: folder), "silêncio normal do som do Mac")
         var now = Date(timeIntervalSince1970: 1_000)
         var starts: [MeetingSource: Int] = [:]
         var failures = 0
-        var captures: [MeetingSource: MeetingFakeCapture] = [:]
         var calls: [Int: Int] = [:]
         var language: DictationLanguage?
         var terms: [String] = []
         var dependencies = MeetingDependencies()
         dependencies.liveTranscription = { false }
+        dependencies.liveRepliesEnabled = { false }
         dependencies.now = { now }
         dependencies.wait = { seconds in now = now.addingTimeInterval(seconds); await Task.yield() }
         dependencies.startIssue = { nil }
-        dependencies.outputRunning = { true }
         dependencies.language = { .ptPT }
         dependencies.vocabulary = { ["Syntec", "Rodrigo"] }
         dependencies.capture = { source in
@@ -43,7 +43,6 @@ enum MeetingLifecycleTests {
                 starts[source, default: 0] += 1
                 if source == .microphone, failures > 0 { failures -= 1; throw EngineError("microfone indisponível") }
             }, stop: {})
-            captures[source] = capture
             return capture
         }
         dependencies.transcribe = { samples, lang, vocabulary in
@@ -58,7 +57,7 @@ enum MeetingLifecycleTests {
         check(controller.state == .recording && starts[.microphone] == 1 && starts[.system] == 1, "capturas falsas arrancam")
         now = now.addingTimeInterval(10)
         await controller.willSleep()
-        check(controller.state == .resuming && controller.blocksDictation, "repouso bloqueia ditado e prepara retoma")
+        check(controller.state == .resuming && controller.isActive, "repouso mantém a reunião ativa e prepara retoma")
         now = now.addingTimeInterval(10)
         await controller.didWake()
         do {
@@ -73,27 +72,10 @@ enum MeetingLifecycleTests {
             let changed = try store.gaps(controller.current!.id).filter { $0.reason == "Troca de microfone" }
             check(changed.count == 1 && changed[0].source == "microphone" && changed[0].end != nil,
                   "troca tem intervalo apenas do microfone")
-            func sendZeros() {
-                let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
-                let start = ProcessInfo.processInfo.systemUptime
-                for second in 0..<10 {
-                    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
-                    buffer.frameLength = 16_000
-                    buffer.floatChannelData![0].initialize(repeating: 0, count: 16_000)
-                    captures[.system]?.writer?.accept(buffer, hostTime: AVAudioTime.hostTime(forSeconds: start + Double(second)))
-                }
-            }
-            sendZeros()
-            await settle { starts[.system] == 3 }
-            check(starts[.system] == 3 && starts[.microphone] == 3, "10 s a zeros recriam só o som do Mac")
-            sendZeros()
-            await settle { controller.issue.contains("O som do Mac está a chegar vazio") }
-            check(starts[.system] == 3 && controller.state == .recording && controller.issue.contains("O som do Mac está a chegar vazio"),
-                  "som vazio persistente avisa sem novo reinício e mantém microfone")
             failures = 3
             controller.microphoneConfigurationChanged()
             await settle { controller.state == .interrupted }
-            check(controller.state == .interrupted && starts[.microphone] == 6 && starts[.system] == 3,
+            check(controller.state == .interrupted && starts[.microphone] == 6 && starts[.system] == 2,
                   "três falhas consecutivas interrompem")
 
             // Uma loja distinta e um WAV órfão, sem usar capturas, Keychain ou fornecedores reais.
@@ -185,8 +167,49 @@ enum MeetingLifecycleTests {
                   && !FileManager.default.fileExists(atPath: folder.appendingPathComponent(first.filename).path),
                   "limpeza protege pending e remove done antigo")
         } catch { check(false, "teste de ciclo de vida: \(error)") }
+        check(await MeetingDictationTests.run(folder: folder), "ditado durante a reunião e exclusão de blocos")
         check(await migration(folder: folder), "loja da fase 1 abre com MeetingGap sem perder entidades")
         return ok
+    }
+    static func silence(folder: URL) async -> Bool {
+        var starts: [MeetingSource: Int] = [:]
+        var captures: [MeetingSource: MeetingFakeCapture] = [:]
+        var dependencies = MeetingDependencies()
+        dependencies.liveTranscription = { false }; dependencies.liveRepliesEnabled = { false }
+        dependencies.startIssue = { nil }
+        dependencies.transcribe = { _, _, _ in "Sinal de teste" }
+        dependencies.capture = { source in
+            let capture = MeetingFakeCapture(start: { starts[source, default: 0] += 1 }, stop: {})
+            captures[source] = capture; return capture
+        }
+        let store = MeetingStore(inMemory: true)
+        let controller = MeetingController(store: store, folder: folder, dependencies: dependencies, observeSystem: false)
+        await controller.start()
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let start = ProcessInfo.processInfo.systemUptime
+        func send(_ value: Float, second: Int) {
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
+            buffer.frameLength = 16_000
+            buffer.floatChannelData![0].initialize(repeating: value, count: 16_000)
+            captures[.system]?.writer?.accept(buffer, hostTime: AVAudioTime.hostTime(forSeconds: start + Double(second)))
+        }
+        for second in 0..<20 { send(0, second: second) }
+        await captures[.system]?.writer?.finish()
+        let silent = starts[.system] == 1 && starts[.microphone] == 1 && controller.state == .recording
+            && controller.issue.isEmpty && controller.current?.issue == ""
+            && controller.sourceStatus[.system] == "Sem som até agora"
+            && (try? store.gaps(controller.current!.id).isEmpty) == true
+        print("\(silent ? "OK" : "FALHA") 20 s de zeros não reiniciam, não abrem intervalos nem escrevem issue")
+        send(0.1, second: 20)
+        await captures[.system]?.writer?.finish()
+        let signal = controller.sourceStatus[.system] == "A captar" && controller.issue.isEmpty
+        print("\(signal ? "OK" : "FALHA") primeiro sinal repõe A captar")
+        send(0, second: 21)
+        await captures[.system]?.writer?.finish()
+        let later = controller.sourceStatus[.system] == "A captar" && starts[.system] == 1
+        print("\(later ? "OK" : "FALHA") silêncio depois do primeiro sinal mantém A captar")
+        await controller.pause()
+        return silent && signal && later
     }
     private static func meetingCopy(id: UUID) -> Meeting { let m = Meeting(); m.id = id; m.state = "interrupted"; return m }
     private static func settle(_ done: () -> Bool) async {

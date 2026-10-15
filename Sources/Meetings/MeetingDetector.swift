@@ -25,10 +25,10 @@ final class MeetingDetector: ObservableObject {
     private func poll() {
         guard Settings.shared.detectMeetings else { return }
         let controller = MeetingController.shared
-        if controller.current?.id != meetingID || !controller.blocksDictation { detectedApp = nil; meetingID = nil }
+        if controller.current?.id != meetingID || !controller.isActive { detectedApp = nil; meetingID = nil }
         state = MeetingDetection.update(state, ids: MeetingAudioProcesses.inputBundleIDs(),
             ownID: Bundle.main.bundleIdentifier ?? "agency.syntec.VoiceAssistant", now: .now,
-            recording: controller.blocksDictation, detectedApp: detectedApp)
+            recording: controller.isActive, detectedApp: detectedApp)
         present()
     }
     private func present() {

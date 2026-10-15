@@ -151,6 +151,7 @@ final class MeetingMicrophoneCapture: MeetingCapture {
     var onInterruption: (() -> Void)?
     func start(writer: MeetingAudioWriter) throws {
         let node = engine.inputNode
+        try MicrophoneDevices.configure(node)
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw EngineError("Nenhum microfone disponível.") }
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in

@@ -174,6 +174,7 @@ struct StatusLine: View {
 // MARK: Geral
 
 struct GeneralPane: View {
+    @ObservedObject private var microphones = MicrophoneDevices.shared
     @ObservedObject var s = Settings.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -195,6 +196,17 @@ struct GeneralPane: View {
         }
         Card(title: "IDIOMA") {
             SyPicker("Idioma do ditado", selection: $s.language) { ForEach(DictationLanguage.allCases) { Text($0.label).tag($0) } }
+        }
+        Card(title: "ÁUDIO") {
+            SyPicker("Microfone", selection: $s.microphoneUID) {
+                Text("Predefinido do sistema").tag("")
+                ForEach(microphones.devices) { Text($0.name).tag($0.uid) }
+                if !s.microphoneUID.isEmpty && !microphones.devices.contains(where: { $0.uid == s.microphoneUID }) {
+                    Text("Indisponível (a usar o predefinido)").tag(s.microphoneUID)
+                }
+            }
+            Text("Com os AirPods como microfone, o som deles passa a qualidade de chamada. O microfone do Mac evita isso.")
+                .font(.sy(12.5)).foregroundStyle(Sy.t3).fixedSize(horizontal: false, vertical: true)
         }
         Card(title: "COMPORTAMENTO") {
             Toggle("Mostrar sempre a barra de ditado", isOn: $s.alwaysShowBar)

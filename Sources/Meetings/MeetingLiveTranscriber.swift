@@ -48,12 +48,13 @@ final class MeetingLiveTranscriber: @unchecked Sendable {
                 for try await result in transcriber.results {
                     guard let self else { return }
                     let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard MeetingLiveText.hasLetters(text) else { continue }
                     if result.isFinal {
                         let end = result.range.end.seconds
                         let origin = self.queue.sync { self.origin } ?? ProcessInfo.processInfo.systemUptime
                         let delay = ProcessInfo.processInfo.systemUptime - origin - end
-                        if !text.isEmpty { self.onFinal(Final(text: text, audioEnd: end, delay: delay)) }
-                    } else if !text.isEmpty {
+                        self.onFinal(Final(text: text, audioEnd: end, delay: delay))
+                    } else {
                         self.onPartial(text)
                     }
                 }

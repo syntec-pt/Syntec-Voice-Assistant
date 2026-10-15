@@ -30,16 +30,22 @@ final class MeetingController: ObservableObject {
     private var sleepPending = false
     private var generation = 0
     private var microphoneChange = 0
-    private var zeroSeconds = 0.0
-    private var systemRestarted = false
     private var systemHeardSignal = false
-    private var checkingSystem = false
     private var captureFailed = false
     private var live: MeetingLiveTranscriber?
     private var liveDelays: [Double] = []
     private var liveFinals: [String] = []
-    var blocksDictation: Bool { transitioning || [.recording, .paused, .resuming, .finalizing].contains(state) }
-    var canStart: Bool { !blocksDictation && !summarizing }
+    private var livePhrases: [MeetingLivePhrase] = []
+    private var liveQuestion = MeetingLiveQuestion()
+    private var repliesObservation: AnyCancellable?
+    private lazy var replies = MeetingLiveReplies(
+        enabled: { [weak self] in self?.dependencies.liveRepliesEnabled() == true && self?.state == .recording },
+        now: dependencies.replyNow, wait: dependencies.replyWait,
+        complete: dependencies.reply, present: dependencies.presentReply)
+
+    private var microphoneObservation: AnyCancellable?
+    var isActive: Bool { transitioning || [.recording, .paused, .resuming, .finalizing].contains(state) }
+    var canStart: Bool { !isActive && !summarizing }
     var now: Date { dependencies.now() }
 
     init(store: MeetingStore? = nil, folder: URL? = nil,
@@ -48,6 +54,12 @@ final class MeetingController: ObservableObject {
         self.dependencies = dependencies ?? MeetingDependencies()
         online = !observeSystem
         if observeSystem {
+            repliesObservation = Settings.shared.$suggestMeetingReplies.dropFirst().sink { [weak self] enabled in
+                MainActor.assumeIsolated { if !enabled { self?.resetReplies() } }
+            }
+            microphoneObservation = Settings.shared.$microphoneUID.dropFirst().sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.microphoneConfigurationChanged() }
+            }
             let center = NSWorkspace.shared.notificationCenter
             observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in await self?.willSleep() }
@@ -71,10 +83,11 @@ final class MeetingController: ObservableObject {
         defer { transitioning = false }
         if let message = await dependencies.startIssue() { showFailure(message); return }
         issue = ""
+        resetReplies(); livePhrases = []
         let meeting = Meeting(); meeting.startedAt = now
         store.context.insert(meeting); store.context.insert(MeetingHumanNotes(meetingID: meeting.id))
         current = meeting; sourceStatus = [:]; levels = [:]; captureFailed = false
-        zeroSeconds = 0; systemRestarted = false; systemHeardSignal = false; generation += 1
+        systemHeardSignal = false; generation += 1
         do {
             try store.save()
             try startSource(.microphone, meeting: meeting)
@@ -107,7 +120,7 @@ final class MeetingController: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, self.tokens[source] == token else { return }
                     self.levels[source] = min(1, level * 8)
-                    if source == .system { self.systemMeter(seconds: seconds, zero: zero) }
+                    if source == .system { self.systemMeter(level: level, seconds: seconds, zero: zero) }
                 }
             })
         writers[source] = writer
@@ -122,8 +135,7 @@ final class MeetingController: ObservableObject {
             }
         }
         try capture.start(writer: writer)
-        if source == .system { zeroSeconds = 0 }
-        sourceStatus[source] = "A captar"
+        sourceStatus[source] = source == .system && !systemHeardSignal ? "Sem som até agora" : "A captar"
     }
     private func stopSource(_ source: MeetingSource) async {
         captures.removeValue(forKey: source)?.stop()
@@ -205,10 +217,17 @@ final class MeetingController: ObservableObject {
         let offset = max(0, now.timeIntervalSince(meeting.startedAt))
         let file = AppPaths.support.appendingPathComponent("reunioes-ao-vivo", isDirectory: true)
             .appendingPathComponent("\(meeting.id.uuidString).tsv")
+        let token = tokens[.system]
         let session = MeetingLiveTranscriber(onPartial: { [weak self] text in
-            Task { @MainActor in self?.showLive(partial: text) }
+            Task { @MainActor in
+                guard let self, self.tokens[.system] == token else { return }
+                self.showLive(partial: text)
+            }
         }, onFinal: { [weak self] final in
-            Task { @MainActor in self?.recordLive(final, offset: offset, file: file) }
+            Task { @MainActor in
+                guard let self, self.current?.id == meeting.id, self.tokens[.system] == token else { return }
+                self.recordLive(final, offset: offset, file: file)
+            }
         })
         live = session
         writer.onPCM = { [weak session] samples in session?.feed(samples) }
@@ -218,10 +237,18 @@ final class MeetingController: ObservableObject {
             catch { DiagLog.write("ao vivo: não arrancou: \(error.localizedDescription)") }
         }
     }
-    private func showLive(partial: String) {
+    func showLive(partial: String) {
+        guard state == .recording, MeetingLiveText.hasLetters(partial) else { return }
+        liveQuestion.update(partial)
         liveText = (liveFinals.suffix(1) + [partial]).joined(separator: " ")
     }
-    private func recordLive(_ final: MeetingLiveTranscriber.Final, offset: Double, file: URL) {
+    func recordLive(_ final: MeetingLiveTranscriber.Final, offset: Double, file: URL, source: MeetingSource = .system) {
+        guard MeetingLiveText.hasLetters(final.text), let current,
+              [.recording, .paused, .resuming, .finalizing].contains(state) else { return }
+        let phrase = MeetingLivePhrase(source: source, end: offset + final.audioEnd, text: final.text)
+        livePhrases.append(phrase)
+        let cutoff = max(phrase.end, now.timeIntervalSince(current.startedAt)) - 90
+        livePhrases.removeAll { $0.end < cutoff }
         liveDelays.append(final.delay)
         liveFinals.append(final.text); if liveFinals.count > 4 { liveFinals.removeFirst() }
         liveText = liveFinals.suffix(2).joined(separator: " ")
@@ -239,35 +266,15 @@ final class MeetingController: ObservableObject {
         } catch { DiagLog.write("ao vivo: não foi possível guardar a frase: \(error.localizedDescription)") }
     }
 
-    private func systemMeter(seconds: Double, zero: Bool) {
-        // Só vale até ao primeiro sinal real: a meio de uma chamada um silêncio também chega a zeros.
+    func systemMeter(level: Float, seconds: Double, zero: Bool) {
+        guard state == .recording else { return }
         if !zero { systemHeardSignal = true }
-        guard state == .recording, !checkingSystem, !systemHeardSignal else { return }
-        guard zero, dependencies.outputRunning() else { zeroSeconds = 0; return }
-        zeroSeconds += seconds
-        guard zeroSeconds >= 10 else { return }
-        zeroSeconds = 0
-        if systemRestarted {
-            let warning = "O som do Mac está a chegar vazio. Confirma a autorização em Definições do Sistema › Privacidade › Gravação de áudio do sistema."
-            if issue != warning { showFailure(warning) }
-            return
-        }
-        systemRestarted = true; checkingSystem = true
-        Task { [weak self] in
-            guard let self, let meeting = self.current else { return }
-            self.openGap(source: "system", reason: "Reinício da captura vazia")
-            await self.stopSource(.system)
-            defer { self.checkingSystem = false }
-            guard self.state == .recording, !self.transitioning else { return }
-            do {
-                try self.startSource(.system, meeting: meeting)
-                self.closeGaps(reason: "Reinício da captura vazia")
-                DiagLog.write("reunião: captura do som do Mac recriada após 10 s a zeros")
-            } catch {
-                await self.stopSource(.system)
-                self.showFailure("O som do Mac está a chegar vazio. Confirma a autorização em Definições do Sistema › Privacidade › Gravação de áudio do sistema.")
-            }
-        }
+        sourceStatus[.system] = systemHeardSignal ? "A captar" : "Sem som até agora"
+        guard dependencies.liveRepliesEnabled(), let current,
+              let text = liveQuestion.meter(level: level, seconds: seconds) else { return }
+        let phrase = MeetingLivePhrase(source: .system, end: max(0, now.timeIntervalSince(current.startedAt)), text: text)
+        do { replies.submit(phrase, context: livePhrases + [phrase], notes: try store.notes(current.id)?.text ?? "") }
+        catch { DiagLog.write("resposta ao vivo: não foi possível ler as notas: \(error.localizedDescription)") }
     }
 
     func finish() async {
@@ -299,6 +306,26 @@ final class MeetingController: ObservableObject {
         showFailure("A app foi fechada. Os blocos guardados serão transcritos ao reabrir.")
         transitioning = false
     }
+    func dictationStarted() {
+        guard isActive, state != .finalizing else { return }
+        openGap(source: "microphone", reason: "Ditado")
+    }
+    func dictationEnded() {
+        closeGaps(reason: "Ditado")
+        pump()
+    }
+    private func excludeDictation(_ segment: MeetingSegment) throws -> Bool {
+        guard segment.source == MeetingSource.microphone.rawValue else { return false }
+        let gaps = try store.gaps(segment.meetingID)
+        guard gaps.contains(where: { gap in
+            gap.source == "microphone" && gap.reason == "Ditado" && segment.start >= gap.start &&
+                segment.end <= (gap.end ?? max(gap.start, now.timeIntervalSince(current?.startedAt ?? now)))
+        }) else { return false }
+        segment.status = "done"; segment.text = ""; segment.failure = "ditado"
+        persist()
+        return true
+    }
+
     private func openGap(source: String, reason: String) {
         guard let current else { return }
         do {
@@ -335,6 +362,7 @@ final class MeetingController: ObservableObject {
     private func pump() {
         do {
             let all = try store.allSegments()
+            for segment in all where segment.status == "pending" { _ = try excludeDictation(segment) }
             if online {
                 for segment in all.sorted(by: { $0.number < $1.number }) where segment.status == "pending" && running.count < 2 {
                     guard !running.contains(segment.audioFile), !networkWaiting.contains(segment.audioFile) else { continue }
@@ -368,6 +396,7 @@ final class MeetingController: ObservableObject {
             var sent = false
             do {
                 let samples = try await Task.detached(priority: .utility) { try AudioUtils.load(url: url) }.value
+                if try excludeDictation(segment) { return }
                 if MeetingVoice.seconds(samples) < MeetingVoice.minimumSeconds {
                     segment.text = ""; segment.failure = "sem fala"
                 } else {
@@ -376,7 +405,9 @@ final class MeetingController: ObservableObject {
                     segment.text = try await dependencies.transcribe(samples, dependencies.language(), dependencies.vocabulary())
                     segment.failure = ""
                 }
-                segment.status = "done"; persist(); return
+                segment.status = "done"
+                try discardEcho(meetingID: segment.meetingID)
+                persist(); return
             } catch {
                 segment.failure = error.localizedDescription
                 if MeetingNetworkError.matches(error) || !online {
@@ -398,6 +429,15 @@ final class MeetingController: ObservableObject {
             }
         }
         segment.status = "failed"; persist()
+    }
+    private func discardEcho(meetingID: UUID) throws {
+        let parts = try store.segments(meetingID).filter { $0.status == "done" }
+        let others = parts.filter { $0.source == MeetingSource.system.rawValue }
+        for mic in parts where mic.source == MeetingSource.microphone.rawValue && !mic.text.isEmpty {
+            if others.contains(where: { MeetingEcho.isEcho(mic: mic.item, system: $0.item) }) {
+                mic.text = ""; mic.failure = "eco das colunas"
+            }
+        }
     }
     func retry(_ segment: MeetingSegment) {
         guard segment.status == "failed", !running.contains(segment.audioFile), !summarizing else { return }
@@ -427,7 +467,7 @@ final class MeetingController: ObservableObject {
             let text = try await processor.complete(system: MeetingPrompts.system, user: MeetingPrompts.user(notes: notes, segments: items))
             let seconds = Date().timeIntervalSince(started), cost = max(0, CostMeter.shared.value - costBefore)
             store.context.insert(MeetingGeneratedNotes(meetingID: current.id, text: text, costUSD: cost, seconds: seconds))
-            if !current.issue.hasPrefix("O som do Mac está a chegar vazio") { current.issue = ""; issue = "" }
+            current.issue = ""; issue = ""
             setState(.ready)
             DiagLog.write(String(format: "reunião: resumo %.2fs, custo USD %.6f", seconds, cost))
         } catch {
@@ -435,7 +475,12 @@ final class MeetingController: ObservableObject {
             DiagLog.write(String(format: "reunião: resumo falhou após %.2fs, custo reportado USD %.6f", Date().timeIntervalSince(started), max(0, CostMeter.shared.value - costBefore)))
         }
     }
+    private func resetReplies() {
+        liveQuestion = MeetingLiveQuestion()
+        replies.reset(); dependencies.hideReply()
+    }
     private func setState(_ value: MeetingState) {
+        if value != .recording { resetReplies() }
         state = value; current?.state = value.rawValue; persist()
     }
     @discardableResult private func persist() -> Bool {
