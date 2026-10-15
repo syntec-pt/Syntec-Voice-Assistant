@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import ServiceManagement
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -20,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DataStore.shared.importStyleFile()
         AudioArchive.prune()
         _ = MeetingController.shared
+        MeetingDetector.shared.start()
+        refreshLoginRegistration()
         AudioArchive.prewarmEncoder()
         // Ficheiros de importação (do MCP ou à mão) entram sem reiniciar; os áudios velhos saem de hora a hora.
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
@@ -63,9 +66,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         OverlayController.shared.applyVisibilitySetting()
     }
 
+    /// Uma tentativa por versão/build, só quando a pessoa já tinha ativado o arranque.
+    private func refreshLoginRegistration() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let stamp = version + "/" + build
+        let defaults = UserDefaults.standard
+        guard SMAppService.mainApp.status == .enabled,
+              defaults.string(forKey: "loginRegistrationVersion") != stamp else { return }
+        defaults.set(stamp, forKey: "loginRegistrationVersion")
+        Task {
+            do {
+                try await SMAppService.mainApp.unregister()
+                try SMAppService.mainApp.register()
+                DiagLog.write("arranque: início de sessão registado de novo")
+            } catch { DiagLog.write("arranque: falhou o novo registo de início de sessão: \(error.localizedDescription)") }
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let meeting = MeetingController.shared
-        guard meeting.transitioning || meeting.state == .recording || meeting.state == .paused else { return .terminateNow }
+        guard meeting.transitioning || meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming else { return .terminateNow }
         Task { await meeting.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
@@ -141,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Mostrar notas", #selector(openNotes)))
         menu.addItem(item("Reuniões…", #selector(openMeetings)))
         let meeting = MeetingController.shared
-        if meeting.state == .recording || meeting.state == .paused {
+        if meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming {
             menu.addItem(item("Terminar reunião", #selector(finishMeeting)))
         } else if meeting.canStart {
             menu.addItem(item("Iniciar reunião", #selector(startMeeting)))

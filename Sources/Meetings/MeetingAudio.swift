@@ -19,7 +19,7 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private var inputFormat: AVAudioFormat?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
     private let folder: URL
-    private let prefix: String
+    private let meetingID: UUID
     private let source: MeetingSource
     private let origin: Double
     private var blockOffset = 0.0
@@ -27,13 +27,18 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private let onBlock: (MeetingAudioBlock) -> Void
     private let onFailure: (String) -> Void
     private var failed = false
+    private let onMeter: (Float, Double, Bool) -> Void
+    private var meterPeak: Float = 0
+    private var meterSeconds = 0.0
+    private var meterZero = true
 
     init(folder: URL, meetingID: UUID, source: MeetingSource, offset: Double,
-         onBlock: @escaping (MeetingAudioBlock) -> Void, onFailure: @escaping (String) -> Void) {
+         onBlock: @escaping (MeetingAudioBlock) -> Void, onFailure: @escaping (String) -> Void,
+         onMeter: @escaping (Float, Double, Bool) -> Void = { _, _, _ in }) {
         self.folder = folder; self.source = source
         origin = ProcessInfo.processInfo.systemUptime - offset
-        prefix = "reuniao_\(meetingID.uuidString)_\(source.rawValue)_\(UUID().uuidString)"
-        self.onBlock = onBlock; self.onFailure = onFailure
+        self.meetingID = meetingID
+        self.onBlock = onBlock; self.onFailure = onFailure; self.onMeter = onMeter
     }
 
     func accept(_ buffer: AVAudioPCMBuffer, hostTime: UInt64? = nil) {
@@ -90,15 +95,25 @@ final class MeetingAudioWriter: @unchecked Sendable {
         }
         if let error { fail(error.localizedDescription); return }
         guard let samples = output.floatChannelData?[0] else { return }
-        for piece in chunker.append(Array(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))) { write(piece) }
+        let pcm = Array(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
+        // O nível sai no máximo 10 vezes por segundo: cada envio redesenha a janela e a pílula.
+        meterPeak = max(meterPeak, AudioUtils.rms(pcm)); meterSeconds += Double(pcm.count) / 16_000
+        meterZero = meterZero && pcm.allSatisfy { $0 == 0 }
+        if meterSeconds >= 0.1 {
+            let (rms, duration, zero) = (meterPeak, meterSeconds, meterZero)
+            meterPeak = 0; meterSeconds = 0; meterZero = true
+            DispatchQueue.main.async { self.onMeter(rms, duration, zero) }
+        }
+        for piece in chunker.append(pcm) { write(piece) }
     }
 
     private func write(_ piece: MeetingChunker.Piece) {
         guard !failed else { return }
-        let filename = "\(prefix)_\(UUID().uuidString).wav"
+        let start = blockOffset + Double(piece.start) / 16_000
+        let end = start + Double(piece.samples.count) / 16_000
+        let filename = MeetingAudioName.make(meetingID: meetingID, source: source, start: start, end: end)
         do {
             try AudioUtils.wavData(piece.samples).write(to: folder.appendingPathComponent(filename), options: .atomic)
-            let start = blockOffset + Double(piece.start) / 16_000
             let block = MeetingAudioBlock(source: source, start: start, end: start + Double(piece.samples.count) / 16_000, filename: filename)
             DispatchQueue.main.async { self.onBlock(block) }
         } catch { fail("Falhou a escrita do áudio de \(source.label): \(error.localizedDescription)") }
@@ -120,7 +135,13 @@ final class MeetingAudioWriter: @unchecked Sendable {
     }
 }
 
-final class MeetingMicrophoneCapture {
+protocol MeetingCapture: AnyObject {
+    var onInterruption: (() -> Void)? { get set }
+    func start(writer: MeetingAudioWriter) throws
+    func stop()
+}
+
+final class MeetingMicrophoneCapture: MeetingCapture {
     private let engine = AVAudioEngine()
     private var installed = false
     private var observer: NSObjectProtocol?
@@ -149,7 +170,8 @@ final class MeetingMicrophoneCapture {
 
 /// Tap privado e sem silenciar a saída. O agregado contém apenas o tap, nunca mistura o microfone.
 @available(macOS 14.2, *)
-final class MeetingSystemCapture {
+final class MeetingSystemCapture: MeetingCapture {
+    var onInterruption: (() -> Void)?
     private var tap: AudioObjectID = 0
     private var device: AudioObjectID = 0
     private var proc: AudioDeviceIOProcID?

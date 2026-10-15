@@ -209,9 +209,9 @@ struct FlowBar: View {
         case .menu:
             let buttons = Group {
                 BarButton("Ditar") { controller.begin(mode: .handsFree) }
-                BarButton(meeting.state == .recording || meeting.state == .paused ? "Terminar" : "Reunião") {
+                BarButton(meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming ? "Terminar" : "Reunião") {
                     let m = MeetingController.shared
-                    let live = m.state == .recording || m.state == .paused
+                    let live = m.state == .recording || m.state == .paused || m.state == .resuming
                     SettingsNavigation.shared.section = .meetings
                     (NSApp.delegate as? AppDelegate)?.openSettings()
                     Task { if live { await m.finish() } else { await m.start() } }
@@ -350,4 +350,58 @@ struct PulsingDots: View {
         }
         .onAppear { on = true }
     }
+}
+
+/// Sugestão da própria app, junto da barra. Não inicia uma reunião sem uma ação da pessoa.
+@MainActor
+final class MeetingSuggestionPanel {
+    static let shared = MeetingSuggestionPanel()
+    private var panel: NSPanel?
+    func show() {
+        if panel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 150),
+                styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
+            p.level = .statusBar; p.hidesOnDeactivate = false; p.becomesKeyOnlyIfNeeded = true
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.contentView = NSHostingView(rootView: MeetingSuggestionView())
+            panel = p
+        }
+        guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let f = screen.visibleFrame, size = panel.frame.size
+        let origin: NSPoint
+        switch Settings.shared.barPosition {
+        case .bottom: origin = NSPoint(x: f.midX - size.width / 2, y: f.minY + 76)
+        case .top: origin = NSPoint(x: f.midX - size.width / 2, y: f.maxY - size.height - 76)
+        case .left: origin = NSPoint(x: f.minX + 54, y: f.midY - size.height / 2)
+        case .right: origin = NSPoint(x: f.maxX - size.width - 54, y: f.midY - size.height / 2)
+        }
+        panel.setFrameOrigin(origin); panel.orderFrontRegardless()
+    }
+    func hide() { panel?.orderOut(nil) }
+}
+
+private struct MeetingSuggestionView: View {
+    @ObservedObject private var detector = MeetingDetector.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let prompt = detector.prompt {
+                Text(prompt.title).font(.sy(15, .medium)).foregroundStyle(Sy.Night.t1)
+                HStack {
+                    Button(prompt.isStart ? "Transcrever" : "Terminar") { detector.accept() }
+                        .buttonStyle(SyFilledStyle())
+                    Button(prompt.isStart ? "Agora não" : "Continuar") { detector.dismiss() }
+                        .buttonStyle(SyCapStyle())
+                }
+            }
+        }
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Sy.rCartao).fill(Sy.Night.n1))
+        .overlay(RoundedRectangle(cornerRadius: Sy.rCartao).strokeBorder(Sy.Night.l2))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private extension MeetingDetection.Prompt {
+    var isStart: Bool { if case .start = self { return true }; return false }
 }

@@ -6,12 +6,13 @@ enum MeetingSource: String, CaseIterable, Codable {
 }
 
 enum MeetingState: String {
-    case idle, recording, paused, finalizing, ready, interrupted
+    case idle, recording, paused, resuming, finalizing, ready, interrupted
     var label: String {
         switch self {
         case .idle: return "Sem reunião"
         case .recording: return "A gravar"
         case .paused: return "Em pausa"
+        case .resuming: return "A retomar"
         case .finalizing: return "A finalizar"
         case .ready: return "Concluída"
         case .interrupted: return "Interrompida"
@@ -36,11 +37,11 @@ struct MeetingChunker {
         for sample in samples {
             pending.append(sample)
             let count = pending.count
-            guard count >= rate * 10 else { continue }
+            guard count >= rate * 20 else { continue }
             let window = max(1, rate / 5)
             if count % window == 0 {
                 let energy = pending.suffix(window).reduce(Float(0)) { $0 + $1 * $1 }
-                if sqrt(energy / Float(window)) < 0.004 || count >= rate * 25 {
+                if sqrt(energy / Float(window)) < 0.004 || count >= rate * 40 {
                     pieces.append(take())
                 }
             }
@@ -72,5 +73,42 @@ enum MeetingTimeline {
     static func time(_ seconds: Double) -> String {
         let n = max(0, Int(seconds))
         return String(format: "%02d:%02d", n / 60, n % 60)
+    }
+}
+
+/// Critério acústico, independente do texto que o fornecedor possa inventar.
+enum MeetingVoice {
+    static let rmsThreshold: Float = 0.01
+    static let minimumSeconds = 0.5
+    static func seconds(_ samples: [Float], rate: Int = 16_000) -> Double {
+        let window = max(1, rate / 50) // 20 ms, incluindo a última janela incompleta.
+        var voiced = 0
+        for start in stride(from: 0, to: samples.count, by: window) {
+            let slice = samples[start..<min(start + window, samples.count)]
+            let energy = slice.reduce(Float(0)) { $0 + $1 * $1 }
+            if sqrt(energy / Float(slice.count)) > rmsThreshold { voiced += slice.count }
+        }
+        return Double(voiced) / Double(rate)
+    }
+}
+
+/// Tempos relativos recuperáveis sem abrir o áudio nem consultar estado em memória.
+enum MeetingAudioName {
+    struct Metadata {
+        let meetingID: UUID
+        let source: MeetingSource
+        let start: Double
+        let end: Double
+    }
+    static func make(meetingID: UUID, source: MeetingSource, start: Double, end: Double) -> String {
+        "reuniao_\(meetingID.uuidString)_\(source.rawValue)_\(Int((start * 1000).rounded()))_\(Int((end * 1000).rounded()))_\(UUID().uuidString).wav"
+    }
+    static func parse(_ filename: String) -> Metadata? {
+        guard filename.hasSuffix(".wav") else { return nil }
+        let parts = filename.dropLast(4).split(separator: "_")
+        guard parts.count == 6, parts[0] == "reuniao", let id = UUID(uuidString: String(parts[1])),
+              let source = MeetingSource(rawValue: String(parts[2])), let a = Int(parts[3]),
+              let b = Int(parts[4]), a >= 0, b >= a, UUID(uuidString: String(parts[5])) != nil else { return nil }
+        return Metadata(meetingID: id, source: source, start: Double(a) / 1000, end: Double(b) / 1000)
     }
 }

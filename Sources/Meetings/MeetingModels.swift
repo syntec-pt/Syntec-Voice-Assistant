@@ -54,3 +54,16 @@ import SwiftData
         promptVersion = MeetingPrompts.version; createdAt = .now
     }
 }
+
+/// Entidade adicional. Os quatro modelos existentes conservam o esquema da fase 1.
+@Model final class MeetingGap {
+    var meetingID: UUID
+    var source: String
+    var start: Double
+    var end: Double?
+    var reason: String
+    init(meetingID: UUID, source: String, start: Double, end: Double? = nil, reason: String) {
+        self.meetingID = meetingID; self.source = source; self.start = start
+        self.end = end; self.reason = reason
+    }
+}

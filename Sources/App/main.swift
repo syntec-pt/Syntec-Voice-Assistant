@@ -16,7 +16,8 @@ if CommandLine.arguments.contains("--test-statusicon") {
     MainActor.assumeIsolated {
         _ = Task { @MainActor in
             let audioOK = await MeetingAudioTests.run()
-            exit(coreOK && storeOK && audioOK ? 0 : 1)
+            let lifecycleOK = await MeetingLifecycleTests.run()
+            exit(coreOK && storeOK && audioOK && lifecycleOK ? 0 : 1)
         }
     }
     RunLoop.main.run()

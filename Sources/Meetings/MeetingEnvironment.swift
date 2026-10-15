@@ -1,0 +1,84 @@
+import AppKit
+import CoreAudio
+import Network
+
+/// Toda a política de retoma vive no controlador. As capturas só entregam PCM.
+@MainActor
+struct MeetingDependencies {
+    var capture: (MeetingSource) -> any MeetingCapture = { source in
+        if source == .microphone { return MeetingMicrophoneCapture() }
+        return MeetingSystemCapture()
+    }
+    var transcribe: ([Float], DictationLanguage, [String]) async throws -> String = { samples, language, terms in
+        try await OpenRouterTranscription(modelOverride: "x-ai/grok-stt-1.0",
+            providerOverride: Settings.shared.openRouterTranscribeProvider)
+            .transcribe(samples: samples, language: language, vocabulary: terms)
+    }
+    var now: () -> Date = { .now }
+    var wait: (Double) async -> Void = { seconds in
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+    var vocabulary: () -> [String] = {
+        let dict = TestOverrides.dictionary ?? DataStore.shared.dictionary().map { (term: $0.term, variants: $0.variants) }
+        return dict.map(\.term)
+    }
+    var language: () -> DictationLanguage = { Settings.shared.language }
+    var startIssue: () async -> String? = {
+        let dictation = DictationController.shared
+        if dictation.isBusy { return "Espera que o ditado termine." }
+        if case .recording = dictation.phase { return "Termina o ditado antes de iniciar uma reunião." }
+        let allowed = Permissions.microphone == .authorized ? true : await Permissions.requestMicrophone()
+        guard allowed else { return "Autoriza o microfone nas Definições do Sistema para gravar a reunião." }
+        guard Keychain.get(.openrouter) != nil else { return "Falta a chave do OpenRouter nas definições." }
+        return nil
+    }
+    var outputRunning: () -> Bool = { MeetingAudioProcesses.outputIsRunning() }
+}
+
+enum MeetingNetworkError {
+    static func matches(_ error: Error) -> Bool {
+        let e = error as NSError
+        guard e.domain == NSURLErrorDomain else { return false }
+        return [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
+                NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed,
+                NSURLErrorInternationalRoamingOff, NSURLErrorDataNotAllowed].contains(e.code)
+    }
+}
+
+/// Consultas HAL sem interface. Os valores UInt32 são definidos nos headers de Core Audio.
+enum MeetingAudioProcesses {
+    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+    private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var property = address(selector), size = UInt32(MemoryLayout<UInt32>.size), result: UInt32 = 0
+        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &result) == noErr else { return nil }
+        return result
+    }
+    static func inputBundleIDs() -> Set<String> {
+        var property = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        let status = objects.withUnsafeMutableBytes {
+            AudioObjectGetPropertyData(system, &property, 0, nil, &size, $0.baseAddress!)
+        }
+        guard status == noErr else { return [] }
+        var ids = Set<String>()
+        for object in objects where value(object, kAudioProcessPropertyIsRunningInput) == 1 {
+            var bundleProperty = address(kAudioProcessPropertyBundleID)
+            var bundle: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(object, &bundleProperty, 0, nil, &bundleSize, &bundle) == noErr,
+                  let bundle else { continue }
+            ids.insert(bundle.takeRetainedValue() as String)
+        }
+        return ids
+    }
+    static func outputIsRunning() -> Bool {
+        guard let device = value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice),
+              device != kAudioObjectUnknown else { return false }
+        return value(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+    }
+}
