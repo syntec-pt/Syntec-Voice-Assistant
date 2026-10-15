@@ -46,11 +46,13 @@ import SwiftData
     var meetingID: UUID
     var text: String
     var promptVersion: String
+    var templateID: String? = nil
     var createdAt: Date
     var costUSD: Double
     var seconds: Double
-    init(meetingID: UUID, text: String, costUSD: Double, seconds: Double) {
+    init(meetingID: UUID, text: String, costUSD: Double, seconds: Double, templateID: String? = nil) {
         self.meetingID = meetingID; self.text = text; self.costUSD = costUSD; self.seconds = seconds
+        self.templateID = templateID
         promptVersion = MeetingPrompts.version; createdAt = .now
     }
 }

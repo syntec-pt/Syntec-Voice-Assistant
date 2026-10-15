@@ -14,7 +14,8 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "agency.syntec.meeting.writer")
     private let slots = DispatchSemaphore(value: 64)
     private let overflowNotice = DispatchSemaphore(value: 1)
-    private var chunker = MeetingChunker()
+    private var chunker = MeetingChunker(firstBlock: true)
+    private var hasWrittenBlock = false
     private var converter: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
@@ -34,9 +35,10 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private var meterSeconds = 0.0
     private var meterZero = true
 
-    init(folder: URL, meetingID: UUID, source: MeetingSource, offset: Double,
+    init(folder: URL, meetingID: UUID, source: MeetingSource, offset: Double, firstBlock: Bool = true,
          onBlock: @escaping (MeetingAudioBlock) -> Void, onFailure: @escaping (String) -> Void,
          onMeter: @escaping (Float, Double, Bool) -> Void = { _, _, _ in }) {
+        chunker = MeetingChunker(firstBlock: firstBlock); hasWrittenBlock = !firstBlock
         self.folder = folder; self.source = source
         origin = ProcessInfo.processInfo.systemUptime - offset
         self.meetingID = meetingID
@@ -73,18 +75,25 @@ final class MeetingAudioWriter: @unchecked Sendable {
     }
 
     private func convert(_ buffer: AVAudioPCMBuffer, at time: Double) {
-        if expectedTime == nil || abs(time - expectedTime!) > 0.25 {
+        let delta = expectedTime.map { time - $0 } ?? 0
+        // Subamostras resultam da precisão dos relógios, não de lacunas reais.
+        let jump = abs(delta) >= 1 / 16_000.0 ? MeetingAudioTiming.jump(delta) : .none
+        if jump != .none { MeetingAudioJumpLog.record(source: source, seconds: delta) }
+        let restart = expectedTime == nil || inputFormat != buffer.format || jump == .restart
+        if restart {
             if let piece = chunker.finish() { write(piece) }
-            chunker = MeetingChunker()
+            chunker = MeetingChunker(firstBlock: !hasWrittenBlock)
             blockOffset = max(0, time)
-            inputFormat = nil
-            converter = nil
-        }
-        expectedTime = time + Double(buffer.frameLength) / buffer.format.sampleRate
-        if inputFormat != buffer.format {
             inputFormat = buffer.format
             converter = AVAudioConverter(from: buffer.format, to: target)
+        } else if case .pad(let count) = jump, count > 0 {
+            let zeros = [Float](repeating: 0, count: count)
+            onPCM?(zeros)
+            for piece in chunker.append(zeros, allowsSilenceCut: false) { write(piece) }
         }
+        let duration = Double(buffer.frameLength) / buffer.format.sampleRate
+        // Um recuo curto não recua a linha temporal nem descarta o buffer.
+        expectedTime = (restart ? time : max(time, expectedTime ?? time)) + duration
         guard let converter,
               let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / buffer.format.sampleRate) + 64) else {
             fail("Não foi possível converter o áudio de \(source.label)."); return
@@ -112,6 +121,7 @@ final class MeetingAudioWriter: @unchecked Sendable {
 
     private func write(_ piece: MeetingChunker.Piece) {
         guard !failed else { return }
+        hasWrittenBlock = true
         let start = blockOffset + Double(piece.start) / 16_000
         let end = start + Double(piece.samples.count) / 16_000
         let filename = MeetingAudioName.make(meetingID: meetingID, source: source, start: start, end: end)
@@ -133,6 +143,30 @@ final class MeetingAudioWriter: @unchecked Sendable {
             queue.async {
                 if let piece = self.chunker.finish() { self.write(piece) }
                 DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+}
+
+/// Uma fila por processo garante o limite por fonte também durante a troca de writer.
+private enum MeetingAudioJumpLog {
+    private static let queue = DispatchQueue(label: "agency.syntec.meeting.jumps")
+    private static var pending: [MeetingSource: (count: Int, seconds: Double)] = [:]
+    private static var last: [MeetingSource: Double] = [:]
+    private static var scheduled = Set<MeetingSource>()
+
+    static func record(source: MeetingSource, seconds: Double) {
+        queue.async {
+            let count = (pending[source]?.count ?? 0) + 1
+            pending[source] = (count, seconds)
+            guard scheduled.insert(source).inserted else { return }
+            let delay = max(0, 1 - (ProcessInfo.processInfo.systemUptime - (last[source] ?? 0)))
+            queue.asyncAfter(deadline: .now() + delay) {
+                guard let value = pending.removeValue(forKey: source) else { return }
+                let label = source == .microphone ? "microfone" : "som do Mac"
+                DiagLog.write(String(format: "reunião: %@ salto %+.2f s (x%d)", label, value.seconds, value.count))
+                last[source] = ProcessInfo.processInfo.systemUptime
+                scheduled.remove(source)
             }
         }
     }

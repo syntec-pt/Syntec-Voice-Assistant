@@ -12,6 +12,18 @@ final class OverlayController {
         Settings.shared.barPosition.isVertical ? NSSize(width: 520, height: 280) : NSSize(width: 520, height: 64)
     }
 
+    /// Retângulo da cápsula em coordenadas do ecrã, incluindo a posição real do painel.
+    var visiblePillFrame: NSRect? {
+        guard let panel, panel.isVisible else { return nil }
+        let f = panel.frame, size = model.pillSize
+        switch Settings.shared.barPosition {
+        case .bottom: return NSRect(x: f.midX - size.width / 2, y: f.minY + 4, width: size.width, height: size.height)
+        case .top: return NSRect(x: f.midX - size.width / 2, y: f.maxY - size.height - 4, width: size.width, height: size.height)
+        case .left: return NSRect(x: f.minX + 4, y: f.midY - size.height / 2, width: size.width, height: size.height)
+        case .right: return NSRect(x: f.maxX - size.width - 4, y: f.midY - size.height / 2, width: size.width, height: size.height)
+        }
+    }
+
     /// Estado partilhado com a vista: rato por cima e tamanho atual da cápsula.
     final class Model: ObservableObject {
         @Published var hovering = false
@@ -118,14 +130,14 @@ struct FlowBar: View {
     init(previewHover: Bool = false) { _previewHover = State(initialValue: previewHover) }
     private var hovering: Bool { bar.hovering || previewHover }
 
-    private enum Look: Equatable { case idle, menu, recording, processing, message }
+    private enum Look: Equatable { case idle, menu, recording, processing, message, reply }
 
     private var look: Look {
         switch controller.phase {
         case .recording: return .recording
         case .processing: return .processing
         case .done, .failed: return .message
-        case .idle: return hovering ? .menu : .idle
+        case .idle: return meeting.replyThinking ? .reply : hovering ? .menu : .idle
         }
     }
 
@@ -137,8 +149,10 @@ struct FlowBar: View {
     }
 
     private var pillSize: CGSize {
+        if look == .reply { return CGSize(width: 240, height: 38) }
         if vertical {
             switch look {
+            case .reply: return CGSize(width: 240, height: 38)
             case .idle: return CGSize(width: 10, height: 46)
             case .menu: return CGSize(width: 124, height: controller.lastResult.isEmpty ? 112 : 142)
             case .recording: return CGSize(width: 38, height: 150)
@@ -147,6 +161,7 @@ struct FlowBar: View {
             }
         }
         switch look {
+        case .reply: return CGSize(width: 240, height: 38)
         case .idle: return CGSize(width: 46, height: 10)
         case .menu: return CGSize(width: controller.lastResult.isEmpty ? 280 : 380, height: 38)
         case .recording: return CGSize(width: 232, height: 38)
@@ -204,6 +219,11 @@ struct FlowBar: View {
 
     @ViewBuilder private var content: some View {
         switch look {
+        case .reply:
+            HStack(spacing: 9) {
+                PulsingDots()
+                Text("A pensar numa resposta…").font(.sy(12.5, .medium)).foregroundStyle(Sy.Night.t2)
+            }
         case .idle:
             EmptyView()
         case .menu:
@@ -255,6 +275,7 @@ struct FlowBar: View {
     }
 
     private var accessibilityText: String {
+        if look == .reply { return "A pensar numa resposta…" }
         switch controller.phase {
         case .idle: return "Barra de ditado"
         case .recording: return "\(recordingLabel). Clica para terminar."

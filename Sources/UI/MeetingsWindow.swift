@@ -80,6 +80,12 @@ private struct MeetingDetail: View {
     @Query private var notes: [MeetingHumanNotes]
     @Query private var generated: [MeetingGeneratedNotes]
     @State private var tab = "Notas"
+    @State private var template = MeetingPrompts.Template.notes
+    @State private var versionIndex = 0
+    @State private var revisionRequest = ""
+    private var selectedNotes: MeetingGeneratedNotes? {
+        generated.indices.contains(versionIndex) ? generated[versionIndex] : generated.first
+    }
     init(meeting: Meeting) {
         self.meeting = meeting
         let id = meeting.id
@@ -169,25 +175,63 @@ private struct MeetingDetail: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 SySectionTitle(title: "Notas", trailing: "\(generated.count) versões")
-                if let latest = generated.first {
+                if let latest = selectedNotes {
                     Button("Copiar") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(latest.text, forType: .string) }
                         .buttonStyle(SyCapStyle())
                 }
+                Menu {
+                    ForEach(MeetingPrompts.Template.allCases) { option in
+                        Button { template = option } label: {
+                            HStack {
+                                Text(option.name)
+                                if template == option { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: { Text("Variação") }
+                .menuStyle(.borderlessButton).fixedSize()
                 Button(generated.isEmpty ? "Gerar notas" : "Gerar nova versão") {
-                    Task { await controller.finalizeSaved(meeting) }
+                    generate()
                 }.buttonStyle(SyFilledStyle()).disabled(!controller.canStart)
             }
-            if let latest = generated.first {
+            if let latest = selectedNotes {
                 ScrollView {
                     Text(.init(latest.text)).textSelection(.enabled).font(.sy(15))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(latest.createdAt.formatted(date: .abbreviated, time: .shortened)).font(.sy(10.5)).foregroundStyle(Sy.t3)
+                HStack {
+                    let name = MeetingPrompts.Template(rawValue: latest.templateID ?? "")?.name ?? "Notas"
+                    Text("\(name) · \(latest.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                    Spacer()
+                    Button("Anterior") { versionIndex += 1 }.disabled(versionIndex + 1 >= generated.count)
+                    Text("\(generated.count - versionIndex)/\(generated.count)")
+                    Button("Seguinte") { versionIndex -= 1 }.disabled(versionIndex == 0)
+                }.font(.sy(10.5)).foregroundStyle(Sy.t3).buttonStyle(SyCapStyle())
+                HStack {
+                    Button("Mais curto") { generate(template: .short, previous: latest.text, instruction: "Torna esta versão mais curta.") }
+                    Button("Mais detalhado") { generate(template: .detailed, previous: latest.text, instruction: "Desenvolve os detalhes sustentados pela transcrição.") }
+                    Button("Reescrever") { generate(previous: latest.text, instruction: "Reescreve esta versão com o mesmo foco.") }
+                }.buttonStyle(SyCapStyle()).disabled(!controller.canStart)
             } else {
                 Text("Gera as notas quando a transcrição estiver pronta.").foregroundStyle(Sy.t3)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            HStack {
+                TextField("Pedir alteração…", text: $revisionRequest).textFieldStyle(.plain)
+                    .onSubmit { revise() }
+                Button("Aplicar") { revise() }.buttonStyle(SyCapStyle())
+                    .disabled(revisionRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !controller.canStart)
+            }
         }.padding(16).background(Sy.n1)
+        .onChange(of: generated.count) { _, _ in versionIndex = 0 }
+    }
+    private func generate(template chosen: MeetingPrompts.Template? = nil, previous: String = "", instruction: String = "") {
+        let request = MeetingPrompts.Request(template: chosen ?? template, previous: previous, instruction: instruction)
+        Task { await controller.finalizeSaved(meeting, request: request) }
+    }
+    private func revise() {
+        guard controller.canStart, !revisionRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        generate(previous: selectedNotes?.text ?? "", instruction: revisionRequest)
     }
     private func save() {
         do { try context.save() }

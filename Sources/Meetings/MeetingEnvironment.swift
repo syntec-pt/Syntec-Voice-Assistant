@@ -44,6 +44,10 @@ struct MeetingDependencies {
         let text = try await processor.complete(system: system, user: user)
         return MeetingLiveReplyResult(text: text, costUSD: meter.value)
     }
+    var generateNotes: (String, String) async throws -> String = { system, user in
+        try await OpenRouterProcessor(model: "anthropic/claude-haiku-5.5", providerOverride: "google-vertex/europe",
+            strictProvider: true).complete(system: system, user: user)
+    }
     var presentReply: (String, String) -> Void = { MeetingReplyPanel.shared.show(question: $0, answer: $1) }
     var hideReply: () -> Void = { MeetingReplyPanel.shared.hide() }
     /// Transcrição ao vivo do som do Mac, no próprio Mac. Os testes sem interface desligam-na.

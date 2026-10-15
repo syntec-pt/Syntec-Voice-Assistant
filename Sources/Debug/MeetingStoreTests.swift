@@ -14,7 +14,7 @@ enum MeetingStoreTests {
             segment.status = "processing"
             store.context.insert(meeting); store.context.insert(human); store.context.insert(segment)
             store.context.insert(MeetingGeneratedNotes(meetingID: meeting.id, text: "Versão um", costUSD: 0.01, seconds: 1))
-            store.context.insert(MeetingGeneratedNotes(meetingID: meeting.id, text: "Versão dois", costUSD: 0.02, seconds: 2))
+            store.context.insert(MeetingGeneratedNotes(meetingID: meeting.id, text: "Versão dois", costUSD: 0.02, seconds: 2, templateID: MeetingPrompts.Template.short.rawValue))
             try store.save()
             try store.recover()
             let restored = try store.meetings()
@@ -24,6 +24,8 @@ enum MeetingStoreTests {
             let ok = restored.count == 1 && restored.first?.state == MeetingState.interrupted.rawValue
                 && parts.count == 1 && parts.first?.status == "pending" && parts.first?.number == 12
                 && preservedNotes == human.text
+                && versions.contains { $0.text == "Versão um" && $0.templateID == nil }
+                && versions.contains { $0.text == "Versão dois" && $0.templateID == "resumo-curto" }
                 && versions.count == 2 && versions.allSatisfy { $0.promptVersion == MeetingPrompts.version }
             print("\(ok ? "OK" : "FALHA") SwiftData: recuperação, notas humanas preservadas e duas versões do resumo")
             return ok

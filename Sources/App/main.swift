@@ -20,7 +20,8 @@ if CommandLine.arguments.contains("--test-statusicon") {
             let lifecycleOK = await MeetingLifecycleTests.run()
             let echoOK = await MeetingEchoTests.run(folder: FileManager.default.temporaryDirectory)
             let repliesOK = await MeetingReplyTests.run()
-            exit(coreOK && microphoneOK && storeOK && audioOK && lifecycleOK && repliesOK && echoOK ? 0 : 1)
+            let notesOK = await MeetingNotesTests.run()
+            exit(coreOK && microphoneOK && storeOK && audioOK && lifecycleOK && repliesOK && echoOK && notesOK ? 0 : 1)
         }
     }
     RunLoop.main.run()

@@ -10,6 +10,8 @@ final class MeetingController: ObservableObject {
     @Published private(set) var state: MeetingState = .idle
     @Published private(set) var sourceStatus: [MeetingSource: String] = [:]
     @Published private(set) var levels: [MeetingSource: Float] = [:]
+    @Published private(set) var replyThinking = false
+    private let usesOverlay: Bool
     /// Últimas frases do som do Mac, transcritas no próprio Mac enquanto a pessoa fala.
     @Published private(set) var liveText = ""
     @Published private(set) var issue = ""
@@ -28,6 +30,7 @@ final class MeetingController: ObservableObject {
     private var networkWaiting = Set<String>()
     private var recovered = Set<UUID>()
     private var sleepPending = false
+    private var notesRequest = MeetingPrompts.Request()
     private var generation = 0
     private var microphoneChange = 0
     private var systemHeardSignal = false
@@ -41,7 +44,15 @@ final class MeetingController: ObservableObject {
     private lazy var replies = MeetingLiveReplies(
         enabled: { [weak self] in self?.dependencies.liveRepliesEnabled() == true && self?.state == .recording },
         now: dependencies.replyNow, wait: dependencies.replyWait,
-        complete: dependencies.reply, present: dependencies.presentReply)
+        complete: dependencies.reply, present: dependencies.presentReply,
+        thinking: { [weak self] value in
+            guard let self else { return }
+            self.replyThinking = value
+            if self.usesOverlay {
+                if value { OverlayController.shared.show() }
+                else if case .idle = DictationController.shared.phase { OverlayController.shared.hide() }
+            }
+        })
 
     private var microphoneObservation: AnyCancellable?
     var isActive: Bool { transitioning || [.recording, .paused, .resuming, .finalizing].contains(state) }
@@ -50,6 +61,7 @@ final class MeetingController: ObservableObject {
 
     init(store: MeetingStore? = nil, folder: URL? = nil,
          dependencies: MeetingDependencies? = nil, observeSystem: Bool = true) {
+        usesOverlay = observeSystem
         self.store = store ?? .shared; self.folder = folder ?? AudioArchive.folder
         self.dependencies = dependencies ?? MeetingDependencies()
         online = !observeSystem
@@ -83,7 +95,7 @@ final class MeetingController: ObservableObject {
         defer { transitioning = false }
         if let message = await dependencies.startIssue() { showFailure(message); return }
         issue = ""
-        resetReplies(); livePhrases = []
+        resetReplies(); livePhrases = []; notesRequest = MeetingPrompts.Request()
         let meeting = Meeting(); meeting.startedAt = now
         store.context.insert(meeting); store.context.insert(MeetingHumanNotes(meetingID: meeting.id))
         current = meeting; sourceStatus = [:]; levels = [:]; captureFailed = false
@@ -109,6 +121,7 @@ final class MeetingController: ObservableObject {
         let token = UUID(); tokens[source] = token
         let writer = MeetingAudioWriter(folder: folder, meetingID: meeting.id, source: source,
             offset: max(0, now.timeIntervalSince(meeting.startedAt)),
+            firstBlock: !(try store.segments(meeting.id)).contains { $0.source == source.rawValue },
             onBlock: { [weak self] block in
                 MainActor.assumeIsolated { self?.receive(block, meeting: meeting) }
             }, onFailure: { [weak self] message in
@@ -247,6 +260,10 @@ final class MeetingController: ObservableObject {
               [.recording, .paused, .resuming, .finalizing].contains(state) else { return }
         let phrase = MeetingLivePhrase(source: source, end: offset + final.audioEnd, text: final.text)
         livePhrases.append(phrase)
+        if source == .system, state == .recording, dependencies.liveRepliesEnabled(),
+           liveQuestion.candidate(final.text, end: phrase.end) != nil {
+            submitReply(phrase)
+        }
         let cutoff = max(phrase.end, now.timeIntervalSince(current.startedAt)) - 90
         livePhrases.removeAll { $0.end < cutoff }
         liveDelays.append(final.delay)
@@ -271,9 +288,16 @@ final class MeetingController: ObservableObject {
         if !zero { systemHeardSignal = true }
         sourceStatus[.system] = systemHeardSignal ? "A captar" : "Sem som até agora"
         guard dependencies.liveRepliesEnabled(), let current,
-              let text = liveQuestion.meter(level: level, seconds: seconds) else { return }
+              let text = liveQuestion.meter(level: level, seconds: seconds, end: now.timeIntervalSince(current.startedAt)) else { return }
         let phrase = MeetingLivePhrase(source: .system, end: max(0, now.timeIntervalSince(current.startedAt)), text: text)
-        do { replies.submit(phrase, context: livePhrases + [phrase], notes: try store.notes(current.id)?.text ?? "") }
+        submitReply(phrase)
+    }
+
+    private func submitReply(_ phrase: MeetingLivePhrase) {
+        guard let current else { return }
+        let alreadyStored = livePhrases.contains { $0.source == phrase.source && $0.end == phrase.end && $0.text == phrase.text }
+        let context = alreadyStored ? livePhrases : livePhrases + [phrase]
+        do { replies.submit(phrase, context: context, notes: try store.notes(current.id)?.text ?? "") }
         catch { DiagLog.write("resposta ao vivo: não foi possível ler as notas: \(error.localizedDescription)") }
     }
 
@@ -434,19 +458,20 @@ final class MeetingController: ObservableObject {
         let parts = try store.segments(meetingID).filter { $0.status == "done" }
         let others = parts.filter { $0.source == MeetingSource.system.rawValue }
         for mic in parts where mic.source == MeetingSource.microphone.rawValue && !mic.text.isEmpty {
-            if others.contains(where: { MeetingEcho.isEcho(mic: mic.item, system: $0.item) }) {
-                mic.text = ""; mic.failure = "eco das colunas"
-            }
+            let fraction = others.compactMap { MeetingEcho.fraction(mic: mic.item, system: $0.item) }.max() ?? 0
+            let echo = fraction >= MeetingEcho.minimumMicrophoneFraction
+            DiagLog.write(String(format: "eco: s%d fração %.2f %@", mic.number, fraction, echo ? "eco" : "mantido"))
+            if echo { mic.text = ""; mic.failure = "eco das colunas" }
         }
     }
     func retry(_ segment: MeetingSegment) {
         guard segment.status == "failed", !running.contains(segment.audioFile), !summarizing else { return }
         segment.attempts = 0; segment.status = "pending"; segment.failure = ""; persist(); pump()
     }
-    func finalizeSaved(_ meeting: Meeting) async {
+    func finalizeSaved(_ meeting: Meeting, request: MeetingPrompts.Request = MeetingPrompts.Request()) async {
         guard canStart else { return }
         do {
-            current = meeting
+            current = meeting; notesRequest = request
             for segment in try store.segments(meeting.id) where segment.status == "failed" {
                 segment.status = "pending"; segment.attempts = 0
             }
@@ -463,10 +488,11 @@ final class MeetingController: ObservableObject {
             let notes = try store.notes(current.id)?.text ?? ""
             let items = try store.segments(current.id).filter { $0.status == "done" && !$0.text.isEmpty }.map(\.item)
             guard !items.isEmpty else { throw EngineError("Não há fala transcrita suficiente para gerar notas.") }
-            let processor: TextProcessor = OpenRouterProcessor(model: "anthropic/claude-haiku-5.5", providerOverride: "google-vertex/europe", strictProvider: true)
-            let text = try await processor.complete(system: MeetingPrompts.system, user: MeetingPrompts.user(notes: notes, segments: items))
+            let request = notesRequest
+            let text = try await dependencies.generateNotes(MeetingPrompts.system(for: request.template),
+                MeetingPrompts.user(notes: notes, segments: items, request: request))
             let seconds = Date().timeIntervalSince(started), cost = max(0, CostMeter.shared.value - costBefore)
-            store.context.insert(MeetingGeneratedNotes(meetingID: current.id, text: text, costUSD: cost, seconds: seconds))
+            store.context.insert(MeetingGeneratedNotes(meetingID: current.id, text: text, costUSD: cost, seconds: seconds, templateID: request.template.rawValue))
             current.issue = ""; issue = ""
             setState(.ready)
             DiagLog.write(String(format: "reunião: resumo %.2fs, custo USD %.6f", seconds, cost))

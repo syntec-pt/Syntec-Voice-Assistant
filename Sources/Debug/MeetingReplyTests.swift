@@ -46,63 +46,95 @@ enum MeetingReplyTests {
             "Porquê agora", "Onde fica", "Quem decide", "O que falta", "É possível avançar", "Podem enviar",
             "Pode confirmar", "Consegues ver", "Conseguem fazer", "What happened", "How much", "When is it",
             "Why now", "Can we", "Could you", "Do you know", "Is it ready", "O prazo é amanhã?", "  COMO fazemos?\n"]
-        for text in positives { check(MeetingQuestion.matches(text), "pergunta: \(text.trimmingCharacters(in: .whitespacesAndNewlines))") }
+        for text in positives { let text = text + " nesta reunião agora"; check(MeetingQuestion.matches(text), "pergunta: \(text.trimmingCharacters(in: .whitespacesAndNewlines))") }
         for text in ["", "   ", ".", " ?! ", "123?", "A reunião começa amanhã.", "Vamos enviar os dados.", "However we agreed.", "Candy is ready.", "Qualidade assegurada."] {
             check(!MeetingQuestion.matches(text), "controlo negativo de pergunta: \(text)")
         }
+        for text in ["Quanto custa?", "Podes ajudar?", "Is it?", "certo", "right", "não é"] {
+            check(!MeetingQuestion.matches(text), "menos de quatro palavras reprova: \(text)")
+        }
+        let real: [(String, Bool)] = [
+            ("Tô agora a falar então pra testar pra ver se está a apanhar o como deve ser", false),
+            ("e não parece estar a apanhar absolutamente nada", false),
+            ("Bro tá aí um bug qualquer mano isso tá tipo a fazer uma cena contínua.", false),
+            ("Se eu começar a falar agora será que ele apanha a minha parte ou só apanha tipo a tua parte e tá aí tipo um mega bug por alguma razão.", true),
+            ("Um gajo tipo", false),
+            ("então por que isso demora vai dar tempo.", true),
+            ("até estivemos a falar ao mesmo tempo ah", false),
+            ("talvez a talvez o problema é quando estamos a falar ao mesmo tempo.", false)]
+        for (text, expected) in real { check(MeetingQuestion.matches(text) == expected, "frase real: \(text)") }
+        for text in ["O prazo ficou combinado certo", "We can continue now right", "O prazo é amanhã não é"] {
+            check(MeetingQuestion.matches(text), "marcador fraco final: \(text)")
+        }
+        for text in ["O certo seria enviar amanhã", "Right now we agree", "O prazo não é amanhã mas sexta", "Isto é cansativo e podescrer amanhã"] {
+            check(!MeetingQuestion.matches(text), "marcador no meio ou parcial reprova: \(text)")
+        }
+        for marker in ["será que", "por que", "porque é que", "é que", "o que é que", "achas", "achas que", "sabes",
+                       "sabes se", "percebes", "consegues", "podes", "tens", "têm", "queres", "dá para", "how about",
+                       "do you", "are you", "would you", "isn't it"] {
+            check(MeetingQuestion.matches("Nesta conversa \(marker) continuar amanhã"), "marcador em posição intermédia: \(marker)")
+        }
+        var sharedGate = MeetingLiveQuestion()
+        sharedGate.update("Qual é o prazo?")
+        check(sharedGate.meter(level: 0, seconds: 0.7, end: 10) != nil
+              && sharedGate.candidate("Qual é o prazo?", end: 10) == nil, "silêncio seguido de final não duplica")
+        var reverseGate = MeetingLiveQuestion()
+        check(reverseGate.candidate("Qual é o prazo?", end: 10) != nil, "final dispara sem medidor")
+        reverseGate.update("Qual é o prazo?")
+        check(reverseGate.meter(level: 0, seconds: 0.7, end: 11) == nil, "final seguido de silêncio não duplica")
         var gate = MeetingLiveQuestion()
-        gate.update("Qual o prazo?")
+        gate.update("Qual é o prazo?")
         var early: String?
         for _ in 0..<6 { early = gate.meter(level: 0, seconds: 0.1) ?? early }
-        check(early == nil && gate.meter(level: 0, seconds: 0.1) == "Qual o prazo?", "sete janelas de 0,1 s cumprem 0,7 s sem erro de arredondamento")
+        check(early == nil && gate.meter(level: 0, seconds: 0.1) == "Qual é o prazo?", "sete janelas de 0,1 s cumprem 0,7 s sem erro de arredondamento")
         let clock = Clock()
         let fake = Processor(clock: clock)
-        var enabled = true, shown: [String] = [], logs: [String] = []
+        var enabled = true, shown: [String] = [], logs: [String] = [], thinking = false
         let replies = MeetingLiveReplies(enabled: { enabled }, now: { clock.time }, wait: { await clock.wait($0) },
             complete: { system, user in
                 let text = try await fake.complete(system: system, user: user)
                 return MeetingLiveReplyResult(text: text, costUSD: 0.001)
-            }, present: { question, _ in shown.append(question) }, log: { logs.append($0) })
+            }, present: { question, _ in shown.append(question) }, log: { logs.append($0) }, thinking: { thinking = $0 })
         func submit(_ question: String, source: MeetingSource = .system) {
             let phrase = MeetingLivePhrase(source: source, end: 100, text: question)
             replies.submit(phrase, context: [MeetingLivePhrase(source: .system, end: 9, text: "Antigo"),
                 MeetingLivePhrase(source: .microphone, end: 20, text: "A proposta é de 120 euros."), phrase], notes: "Confirmar prazo")
         }
-        submit("A reunião começa amanhã."); submit("Como fazemos?", source: .microphone)
+        submit("A reunião começa amanhã."); submit("Como fazemos esta parte?", source: .microphone)
         await settle { false }
         check(fake.calls.isEmpty, "frase afirmativa e pergunta de Eu não geram pedidos")
-        enabled = false; submit("Quanto custa?"); await settle { false }
+        enabled = false; submit("Quanto custa o plano?"); await settle { false }
         check(fake.calls.isEmpty, "interruptor desligado não gera pedidos")
-        enabled = true; submit("Quanto custa?")
+        enabled = true; submit("Quanto custa o plano?")
         await settle { fake.calls.count == 1 }
-        check(fake.calls == ["Quanto custa?"], "primeira pergunta submetida gera um pedido")
+        check(thinking && fake.calls == ["Quanto custa o plano?"], "primeira pergunta submetida gera um pedido")
         check(fake.users.first?.contains("120 euros") == true && fake.users.first?.contains("Confirmar prazo") == true
             && fake.users.first?.contains("Antigo") == false && fake.users.first?.contains("Outros") == true,
               "contexto de 90 s com ambas as fontes e notas humanas")
         guard fake.continuation != nil else { return false }
         fake.release(); await settle { shown.count == 1 }
-        clock.advance(to: 1); submit("Quando começa?")
+        clock.advance(to: 1); submit("Quando começa a reunião?")
         await settle { clock.deadline != nil }
         clock.advance(to: 7.99); await settle { false }
         check(fake.calls.count == 1, "antes de 8 s não há segundo pedido")
-        submit("Qual o prazo?"); clock.advance(to: 8)
+        submit("Qual é o prazo?"); clock.advance(to: 8)
         await settle { fake.calls.count == 2 }
-        check(fake.calls == ["Quanto custa?", "Qual o prazo?"], "a pergunta mais recente substitui a pendente durante a espera")
+        check(fake.calls == ["Quanto custa o plano?", "Qual é o prazo?"], "a pergunta mais recente substitui a pendente durante a espera")
         guard fake.continuation != nil else { return false }
-        submit("Quem decide?"); submit("Onde fica?"); clock.advance(to: 20)
+        submit("Quem decide este assunto?"); submit("Onde fica este local?"); clock.advance(to: 20)
         await settle { false }
         check(fake.calls.count == 2 && fake.active == 1, "não há pedidos simultâneos")
         fake.release(); await settle { fake.calls.count == 3 }
-        check(fake.calls.last == "Onde fica?" && !fake.calls.contains("Quem decide?"), "substitui também enquanto o processador está ocupado")
+        check(fake.calls.last == "Onde fica este local?" && !fake.calls.contains("Quem decide este assunto?"), "substitui também enquanto o processador está ocupado")
         guard fake.continuation != nil else { return false }
-        enabled = false; replies.reset(); enabled = true; submit("Can we continue?"); clock.advance(to: 30)
+        enabled = false; replies.reset(); enabled = true; submit("Can we continue now?"); clock.advance(to: 30)
         await settle { false }
         check(fake.calls.count == 3, "reativar aguarda pelo pedido cancelado que ainda está em curso")
         fake.release(); await settle { fake.calls.count == 4 }
-        check(fake.maxActive == 1 && fake.calls.last == "Can we continue?", "reativar mantém no máximo um pedido")
+        check(fake.maxActive == 1 && fake.calls.last == "Can we continue now?", "reativar mantém no máximo um pedido")
         guard fake.continuation != nil else { return false }
         enabled = false; replies.reset(); fake.release(); await settle { false }
-        check(shown == ["Quanto custa?"], "não apresenta respostas ultrapassadas nem depois de desligar")
+        check(!thinking && shown == ["Quanto custa o plano?"], "não apresenta respostas ultrapassadas nem depois de desligar")
         check(zip(fake.starts, fake.starts.dropFirst()).allSatisfy { $1 - $0 >= 8 }, "todos os pedidos separados por pelo menos 8 s")
         check(logs.contains { $0.contains("resposta ao vivo:") && $0.contains("custo USD 0.001000") }, "regista duração e custo do próprio pedido")
         check(await provisional(), "perguntas provisórias através do controlador")
@@ -134,40 +166,50 @@ enum MeetingReplyTests {
             clock.advance(to: clock.time + seconds)
             controller.systemMeter(level: level, seconds: seconds, zero: level == 0)
         }
-        controller.showLive(partial: "Quanto custa?")
+        controller.showLive(partial: "Quanto custa o plano?")
         controller.recordLive(.init(text: "Confirmado.", audioEnd: 0, delay: 8), offset: 0, file: file)
         meter(0.4); await settle { false }
         check(fake.calls.isEmpty, "0,4 s de silêncio não disparam")
         meter(0.3); await settle { fake.calls.count == 1 }
-        check(fake.calls == ["Quanto custa?"], "0,7 s de silêncio disparam a pergunta provisória apesar da final antiga")
+        check(controller.replyThinking && fake.calls == ["Quanto custa o plano?"], "0,7 s de silêncio disparam a pergunta provisória apesar da final antiga")
         guard fake.continuation != nil else { return false }
         fake.release(); await settle { false }
-        controller.showLive(partial: "QUANTO custa!!!")
+        controller.showLive(partial: "QUANTO custa o plano!!!")
         meter(9); await settle { false }
         controller.showLive(partial: "Quanto custa o plano anual?")
         meter(1); await settle { false }
         check(fake.calls.count == 1, "mesma pergunta e continuação não repetem após 8 s")
-        controller.showLive(partial: "Quando começa?")
+        controller.showLive(partial: "Quando começa a reunião?")
         meter(0.1, level: 0.02); meter(0.4)
         meter(0.1, level: 0.02); meter(0.4); await settle { false }
         check(fake.calls.count == 1, "som entre pausas impede acumular 0,4 mais 0,4 s")
         meter(0.3); await settle { fake.calls.count == 2 }
-        check(fake.calls.last == "Quando começa?", "nova pergunta dispara com silêncio contínuo")
+        check(fake.calls.last == "Quando começa a reunião?", "nova pergunta dispara com silêncio contínuo")
         guard fake.continuation != nil else { return false }
         fake.release(); await settle { false }
-        controller.recordLive(.init(text: "Quanto custa?", audioEnd: 0, delay: 11), offset: 0, file: file)
+        controller.recordLive(.init(text: "Quanto custa o plano?", audioEnd: 0, delay: 11), offset: 0, file: file)
         meter(1); await settle { false }
         check(fake.calls.count == 2, "final antiga não repete pergunta após outra pergunta provisória")
         controller.showLive(partial: "A reunião começa amanhã."); meter(1)
         await settle { false }
         check(fake.calls.count == 2, "provisório afirmativo não dispara")
         enabled = false
-        controller.showLive(partial: "Quem decide?"); meter(10)
+        controller.showLive(partial: "Quem decide este assunto?"); meter(10)
         await settle { false }
         check(fake.calls.count == 2, "provisório com interruptor desligado não dispara")
+        enabled = true
+        clock.advance(to: clock.time + 10)
+        let finalText = "então por que isso demora vai dar tempo"
+        controller.recordLive(.init(text: finalText, audioEnd: clock.time, delay: 0), offset: 0, file: file)
+        await settle { fake.calls.count == 3 }
+        check(fake.calls.last == finalText && fake.calls.count == 3, "final do sistema dispara sem silêncio")
+        guard fake.continuation != nil else { return false }
+        fake.release(); await settle { false }
+        controller.showLive(partial: finalText); meter(10); await settle { false }
+        check(fake.calls.count == 3, "silêncio após final não duplica o pedido")
         await controller.pause(); enabled = true
         meter(10); await settle { false }
-        check(fake.calls.count == 2, "pausa cancela deteção provisória")
+        check(fake.calls.count == 3, "pausa cancela deteção provisória")
         return ok
     }
     private static func liveText() async -> Bool {

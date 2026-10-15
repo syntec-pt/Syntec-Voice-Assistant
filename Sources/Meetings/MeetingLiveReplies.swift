@@ -3,36 +3,57 @@ import Foundation
 enum MeetingQuestion {
     static func matches(_ text: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard MeetingLiveText.hasLetters(text) else { return false }
-        if text.hasSuffix("?") { return true }
-        let words = text.split { !$0.isLetter && !$0.isNumber }.map(String.init).joined(separator: " ")
+        let tokens = words(text)
+        guard tokens.count >= 4, MeetingLiveText.hasLetters(text) else { return false }
+        if text.contains("?") { return true }
+        let normalized = tokens.joined(separator: " ")
         let prefixes = ["quanto", "quando", "como", "qual", "quais", "porque", "porquê", "onde", "quem",
                         "o que", "é possível", "podem", "pode", "consegues", "conseguem", "what", "how",
                         "when", "why", "can", "could", "do you", "is it"]
-        return prefixes.contains { words == $0 || words.hasPrefix($0 + " ") }
+        if prefixes.contains(where: { normalized == $0 || normalized.hasPrefix($0 + " ") }) { return true }
+        let markers = ["será que", "por que", "porque é que", "é que", "o que é que", "achas", "achas que",
+                       "sabes", "sabes se", "percebes", "consegues", "podes", "tens", "têm", "queres",
+                       "dá para", "how about", "do you", "are you", "would you", "isn't it"]
+        let padded = " " + normalized + " "
+        if markers.contains(where: { padded.contains(" " + words($0).joined(separator: " ") + " ") }) { return true }
+        return ["certo", "não é", "right"].contains { normalized.hasSuffix(" " + $0) }
+    }
+    static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 }
 
-/// O medidor fornece a duração de cada janela de áudio, sem temporizadores de interface.
+/// O medidor e as frases finais partilham o mesmo controlo de duplicados.
 struct MeetingLiveQuestion {
     static let silenceLevel: Float = 0.004
     private var silence = 0.0
     private var latest = ""
     private var lastTriggered: [String] = []
+    private var lastTriggeredEnd: Double?
 
     mutating func update(_ text: String) {
-        if MeetingLiveText.hasLetters(text) { latest = text }
+        if MeetingLiveText.hasLetters(text), text != latest { latest = text; silence = 0 }
     }
 
-    mutating func meter(level: Float, seconds: Double) -> String? {
-        guard level < Self.silenceLevel else { silence = 0; return nil }
-        silence = min(0.7, silence + max(0, seconds))
-        guard silence + 1e-9 >= 0.7, MeetingQuestion.matches(latest) else { return nil }
-        let words = latest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        guard !words.isEmpty else { return nil }
+    mutating func candidate(_ text: String, end: Double? = nil) -> String? {
+        let matches = MeetingQuestion.matches(text)
+        let preview = text.split(whereSeparator: \.isWhitespace).prefix(8).joined(separator: " ")
+        DiagLog.write("resposta ao vivo: candidata \"\(preview)\" \(matches ? "sim" : "não")")
+        guard matches else { return nil }
+        let words = MeetingQuestion.words(text)
+        if let end, let previous = lastTriggeredEnd, end <= previous { return nil }
         if !lastTriggered.isEmpty, words.starts(with: lastTriggered) || lastTriggered.starts(with: words) { return nil }
-        lastTriggered = words
-        return latest
+        lastTriggered = words; lastTriggeredEnd = end
+        return text
+    }
+
+    mutating func meter(level: Float, seconds: Double, end: Double? = nil) -> String? {
+        guard level < Self.silenceLevel else { silence = 0; return nil }
+        guard silence < 0.7 else { return nil }
+        silence = min(0.7, silence + max(0, seconds))
+        guard silence + 1e-9 >= 0.7 else { return nil }
+        silence = 0.7
+        return candidate(latest, end: end)
     }
 }
 
@@ -66,6 +87,7 @@ final class MeetingLiveReplies {
     private let complete: Complete
     private let present: (String, String) -> Void
     private let log: (String) -> Void
+    private let thinking: (Bool) -> Void
     private var pending: Request?
     private var task: Task<Void, Never>?
     private var lastRequest: Double?
@@ -76,9 +98,10 @@ final class MeetingLiveReplies {
          wait: @escaping (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1e9)) },
          complete: @escaping Complete,
          present: @escaping (String, String) -> Void,
-         log: @escaping (String) -> Void = { DiagLog.write($0) }) {
+         log: @escaping (String) -> Void = { DiagLog.write($0) },
+         thinking: @escaping (Bool) -> Void = { _ in }) {
         self.enabled = enabled; self.now = now; self.wait = wait
-        self.complete = complete; self.present = present; self.log = log
+        self.complete = complete; self.present = present; self.log = log; self.thinking = thinking
     }
 
     func submit(_ phrase: MeetingLivePhrase, context: [MeetingLivePhrase], notes: String) {
@@ -90,11 +113,11 @@ final class MeetingLiveReplies {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
         pending = Request(question: phrase.text, user: String(decoding: data, as: UTF8.self))
-        schedule()
+        thinking(true); schedule()
     }
 
     func reset() {
-        revision += 1; pending = nil; task?.cancel()
+        revision += 1; pending = nil; task?.cancel(); thinking(false)
         // A tarefa conserva o lugar até o processador acabar, mesmo que ignore o cancelamento.
     }
 
@@ -106,6 +129,7 @@ final class MeetingLiveReplies {
     private func drain() async {
         defer {
             task = nil
+            if pending == nil { thinking(false) }
             if pending != nil && enabled() { schedule() }
         }
         while !Task.isCancelled, enabled(), pending != nil {

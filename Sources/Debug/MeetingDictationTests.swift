@@ -39,7 +39,7 @@ enum MeetingDictationTests {
             dependencies.liveRepliesEnabled = { false }
             dependencies.now = { now }
             dependencies.capture = { _ in MeetingFakeCapture(start: { starts += 1 }, stop: { stops += 1 }) }
-            dependencies.transcribe = { _, _, _ in calls += 1; return "Fala da reunião" }
+            dependencies.transcribe = { _, _, _ in calls += 1; return "Fala gravada durante a reunião" }
             let c = MeetingController(store: store, folder: folder, dependencies: dependencies, observeSystem: false)
             await c.start()
             guard let meeting = c.current else { return false }

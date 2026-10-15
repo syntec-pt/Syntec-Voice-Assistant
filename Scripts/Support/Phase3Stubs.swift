@@ -122,6 +122,7 @@ enum Permissions {
     func allSegments() throws -> [MeetingSegment] { entries.compactMap { $0 as? MeetingSegment } }
     func segments(_ id: UUID) throws -> [MeetingSegment] { try allSegments().filter { $0.meetingID == id } }
     func notes(_ id: UUID) throws -> MeetingHumanNotes? { entries.compactMap { $0 as? MeetingHumanNotes }.first { $0.meetingID == id } }
+    func generated(_ id: UUID) throws -> [MeetingGeneratedNotes] { entries.compactMap { $0 as? MeetingGeneratedNotes }.filter { $0.meetingID == id } }
     func gaps(_ id: UUID) throws -> [MeetingGap] { entries.compactMap { $0 as? MeetingGap }.filter { $0.meetingID == id } }
     func recover(folder: URL, now: Date) throws -> Set<UUID> { [] }
     @discardableResult func index(_ block: MeetingAudioBlock, meetingID: UUID) throws -> MeetingSegment {

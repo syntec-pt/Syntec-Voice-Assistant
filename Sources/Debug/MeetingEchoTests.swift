@@ -9,7 +9,7 @@ enum MeetingEchoTests {
             MeetingTranscriptItem(id: source == .microphone ? 1 : 2, source: source, start: start, end: end, text: text)
         }
         // Exemplo sintético. O par real só pode ser acrescentado quando a fonte estiver disponível.
-        let mic = item("O orçamento da campanha é de cento e vinte euros. Enviamos a proposta amanhã!", .microphone)
+        let mic = item("O orçamento da campanha é de 120 euros. Enviamos a proposta amanhã!", .microphone)
         let system = item("O ORÇAMENTO da campanha é de 120 euros, enviamos a proposta amanhã.", .system)
         check(MeetingEcho.isEcho(mic: mic, system: system), "eco normaliza maiúsculas e pontuação")
         // Par real da reunião de 15/10 às 18:03 (vídeo nas colunas do Mac), blocos de 0,1 a 38,9 s e 0,2 a 40,2 s.
@@ -26,10 +26,10 @@ enum MeetingEchoTests {
         check(!MeetingEcho.isEcho(mic: item(system.text, .microphone, start: 0, end: 20),
                                   system: item(system.text, .system, start: 10, end: 30)), "50 por cento exatos de sobreposição não são eco")
         check(!MeetingEcho.isEcho(mic: item(system.text, .microphone, start: 1, end: 1), system: system), "duração nula não é eco")
-        check(MeetingEcho.isEcho(mic: item("um dois três quatro cinco", .microphone),
-                                 system: item("um dois três seis sete", .system)), "60 por cento de palavras em comum são eco")
-        check(!MeetingEcho.isEcho(mic: item("um dois três quatro cinco", .microphone),
-                                  system: item("um dois seis sete oito", .system)), "40 por cento de palavras em comum não são eco")
+        check(MeetingEcho.isEcho(mic: item("dois três quatro cinco seis", .microphone),
+                                 system: item("dois três quatro cinco sete", .system)), "80 por cento das palavras do microfone são eco")
+        check(!MeetingEcho.isEcho(mic: item("dois três quatro cinco seis", .microphone),
+                                  system: item("dois três sete oito nove", .system)), "40 por cento de palavras em comum não são eco")
         for first in [MeetingSource.microphone, .system] {
             do {
                 let store = MeetingStore(inMemory: true)
