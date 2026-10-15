@@ -110,6 +110,7 @@ final class OverlayController {
 struct FlowBar: View {
     @EnvironmentObject var controller: DictationController
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var meeting = MeetingController.shared
     @EnvironmentObject var bar: OverlayController.Model
     @State private var previewHover: Bool
     @State private var levels: [CGFloat] = Array(repeating: 0.05, count: 22)
@@ -147,7 +148,7 @@ struct FlowBar: View {
         }
         switch look {
         case .idle: return CGSize(width: 46, height: 10)
-        case .menu: return CGSize(width: controller.lastResult.isEmpty ? 260 : 360, height: 38)
+        case .menu: return CGSize(width: controller.lastResult.isEmpty ? 280 : 380, height: 38)
         case .recording: return CGSize(width: 232, height: 38)
         case .processing: return CGSize(width: 150, height: 38)
         case .message: return CGSize(width: messageWidth, height: 38)
@@ -208,7 +209,13 @@ struct FlowBar: View {
         case .menu:
             let buttons = Group {
                 BarButton("Ditar") { controller.begin(mode: .handsFree) }
-                BarButton("Notas") { NotesWindow.shared.show() }
+                BarButton(meeting.state == .recording || meeting.state == .paused ? "Terminar" : "Reunião") {
+                    let m = MeetingController.shared
+                    let live = m.state == .recording || m.state == .paused
+                    SettingsNavigation.shared.section = .meetings
+                    (NSApp.delegate as? AppDelegate)?.openSettings()
+                    Task { if live { await m.finish() } else { await m.start() } }
+                }
                 if !controller.lastResult.isEmpty { BarButton("Colar último") { TextInserter.paste(controller.lastResult) } }
                 BarButton("Definições") { (NSApp.delegate as? AppDelegate)?.openSettings() }
             }

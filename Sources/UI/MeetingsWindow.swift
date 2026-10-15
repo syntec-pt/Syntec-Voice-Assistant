@@ -2,27 +2,6 @@ import AppKit
 import SwiftUI
 import SwiftData
 
-@MainActor
-final class MeetingsWindow {
-    static let shared = MeetingsWindow()
-    private var window: NSWindow?
-    func show() {
-        if window == nil {
-            let host = NSHostingController(rootView: MeetingsView().modelContainer(MeetingStore.shared.container))
-            let w = NSWindow(contentViewController: host)
-            w.title = "Reuniões"
-            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            w.titlebarAppearsTransparent = true
-            w.backgroundColor = NSColor(Sy.n0)
-            w.setContentSize(NSSize(width: 1100, height: 720))
-            w.setFrameAutosaveName("MeetingsWindow")
-            w.isReleasedWhenClosed = false; w.center(); window = w
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
-}
-
 struct MeetingsView: View {
     @ObservedObject private var controller = MeetingController.shared
     @Query(sort: \Meeting.startedAt, order: .reverse) private var meetings: [Meeting]

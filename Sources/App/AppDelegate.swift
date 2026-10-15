@@ -252,9 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func togglePause() { controller.hotkeys.paused.toggle() }
     @objc private func openSettingsAction() { openSettings() }
-    @objc private func openMeetings() { MeetingsWindow.shared.show() }
-    @objc private func startMeeting() { MeetingsWindow.shared.show(); Task { await MeetingController.shared.start() } }
-    @objc private func finishMeeting() { MeetingsWindow.shared.show(); Task { await MeetingController.shared.finish() } }
+    @objc private func openMeetings() { SettingsNavigation.shared.section = .meetings; openSettings() }
+    @objc private func startMeeting() { openMeetings(); Task { await MeetingController.shared.start() } }
+    @objc private func finishMeeting() { openMeetings(); Task { await MeetingController.shared.finish() } }
     @objc private func openNotes() { NotesWindow.shared.show() }
     @objc private func openHistory() { SettingsNavigation.shared.section = .history; openSettings() }
     @objc private func openAudios() { SettingsNavigation.shared.section = .audios; openSettings() }
