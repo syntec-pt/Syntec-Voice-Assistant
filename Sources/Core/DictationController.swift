@@ -60,6 +60,16 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     }
     func hotkeyEnd() { finish() }
     func hotkeyCancel() { cancel() }
+    /// Esc por engano não pode deitar fora o ditado: termina e cola o que já foi ouvido. Para cancelar de vez,
+    /// um segundo Esc durante o processamento. No modo comando, cancela logo (não executa um comando por engano).
+    func hotkeyEscape() {
+        if case .recording(let current) = phase, current != .command {
+            DiagLog.write("ditado: Esc a meio, a colar o que foi ouvido")
+            finish()
+        } else {
+            cancel()
+        }
+    }
 
     // MARK: Ciclo
 

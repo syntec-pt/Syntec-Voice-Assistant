@@ -11,6 +11,7 @@ enum HotkeyTests {
         func hotkeySwitch(to mode: DictationMode) { calls.append("switch:\(mode.rawValue)") }
         func hotkeyEnd() { calls.append("end") }
         func hotkeyCancel() { calls.append("cancel") }
+        func hotkeyEscape() { calls.append("escape") }
     }
 
     static let fn: UInt64 = CGEventFlags.maskSecondaryFn.rawValue
@@ -42,7 +43,7 @@ enum HotkeyTests {
              ["begin:pushToTalk", "switch:command", "end"], nil),
             ("Control e depois fn = comando", base, [.flags(ctl, lctrl), .flags(f, fn | lctrl), .wait(0.4), .flags(f, lctrl), .flags(ctl, 0)], ["begin:command", "end"], nil),
             ("fn + seta não é ditado", base, [.flags(f, fn), .down(Int(kVK_LeftArrow), fn), .up(Int(kVK_LeftArrow), fn), .flags(f, 0)], ["begin:pushToTalk", "cancel"], nil),
-            ("Esc cancela", base, [.flags(f, fn), .wait(0.3), .down(Int(kVK_Escape), fn), .flags(f, 0)], ["begin:pushToTalk", "cancel"], nil),
+            ("Esc a meio entrega o que foi ouvido", base, [.flags(f, fn), .wait(0.3), .down(Int(kVK_Escape), fn), .flags(f, 0)], ["begin:pushToTalk", "escape"], nil),
             ("Command+§ manter (larga § primeiro)", withCmdSect, [.flags(cmd, lcmd), .down(sect, lcmd), .wait(0.35), .up(sect, lcmd), .flags(cmd, 0)], ["begin:command", "end"], nil),
             ("Command+§ manter (larga Command primeiro)", withCmdSect, [.flags(cmd, lcmd), .down(sect, lcmd), .wait(0.35), .flags(cmd, 0), .up(sect, 0)], ["begin:command", "end"], nil),
             ("Command+§ engole as teclas", withCmdSect, [.flags(cmd, lcmd), .down(sect, lcmd), .down(sect, lcmd), .up(sect, lcmd), .flags(cmd, 0)], ["begin:command", "cancel"], [false, true, true, true, false]),

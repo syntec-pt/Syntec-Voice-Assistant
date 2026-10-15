@@ -10,6 +10,8 @@ protocol HotkeyDelegate: AnyObject {
     func hotkeySwitch(to mode: DictationMode)
     func hotkeyEnd()
     func hotkeyCancel()
+    /// Esc a meio da gravação: o ditado decide se cola o que já ouviu ou se cancela.
+    func hotkeyEscape()
 }
 
 /// Event tap global com atalhos configuráveis.
@@ -17,7 +19,8 @@ protocol HotkeyDelegate: AnyObject {
 /// Cada atalho (Ditar, Ditar 2, Comando) pode estar ligado ou desligado e ativar de duas formas:
 /// - Manter premido: grava enquanto as teclas estão premidas.
 /// - Carregar para começar e acabar: carrega uma vez para começar, outra vez para terminar.
-/// Com "manter premido" e atalho só de modificadoras, Espaço a meio passa a mãos livres. Esc cancela.
+/// Com "manter premido" e atalho só de modificadoras, Espaço a meio passa a mãos livres. Esc a meio termina e cola
+/// o que foi ouvido; um segundo Esc, enquanto processa, cancela.
 /// Só o código das teclas é lido; os caracteres escritos nunca são registados.
 @MainActor
 final class HotkeyMonitor {
@@ -97,11 +100,11 @@ final class HotkeyMonitor {
         guard !paused, let delegate else { return false }
         let isRepeat = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
-        // Esc cancela sempre que há gravação.
+        // Esc a meio da gravação: um Esc por engano não pode perder o que já foi dito.
         if type == .keyDown, code == Int64(kVK_Escape), active != nil {
             active = nil
-            DiagLog.write("atalho: cancelado com Esc")
-            delegate.hotkeyCancel()
+            DiagLog.write("atalho: Esc a meio da gravação")
+            delegate.hotkeyEscape()
             return true
         }
 
