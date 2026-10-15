@@ -310,6 +310,16 @@ final class CorrectionLearner {
         try? ctx.save()
     }
 
+    /// O texto acabado de colar já está na caixa em foco? Serve para só repor o clipboard depois de a app o ler.
+    static func focusedFieldShows(_ text: String) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let appEl = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, 0.1)
+        guard let focused: AXUIElement = attr(appEl, kAXFocusedUIElementAttribute),
+              let read = readAround(focused, center: nil, span: text.utf16.count) else { return false }
+        return locate(norm(text), in: read.text).location != NSNotFound
+    }
+
     /// Texto da caixa. Se a app não devolver o texto todo no AXValue (a do Claude, feita em Chromium, corta
     /// aos 1000 caracteres), pede só o pedaço à volta do cursor ou do sítio onde se colou.
     private static func readAround(_ el: AXUIElement, center: Int?, span: Int) -> (text: String, offset: Int)? {

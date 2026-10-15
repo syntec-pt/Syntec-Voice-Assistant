@@ -43,9 +43,24 @@ enum TextInserter {
         postKey(keyCode(for: "v") ?? CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
 
         guard Settings.shared.restoreClipboard, !keepInClipboard else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            if pb.changeCount == ourChange { restore(saved, to: pb) }
-        }
+        restoreWhenPasted(text, saved: saved, ourChange: ourChange, started: Date())
+    }
+
+    /// Repor o clipboard antes de a app o ler fazia colar o conteúdo antigo (com o Mac carregado a app demora mais
+    /// de 0,6 s). Só repõe quando o texto já aparece na caixa, ou ao fim de 4 s se a caixa não se deixar ler.
+    @MainActor
+    private static func restoreWhenPasted(_ text: String, saved: Snapshot, ourChange: Int, started: Date) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated {
+            let pb = NSPasteboard.general
+            guard pb.changeCount == ourChange else { return }
+            let waited = Date().timeIntervalSince(started)
+            let seen = CorrectionLearner.focusedFieldShows(text)
+            guard seen || waited >= 4 else {
+                return restoreWhenPasted(text, saved: saved, ourChange: ourChange, started: started)
+            }
+            restore(saved, to: pb)
+            DiagLog.write(String(format: "colar: clipboard reposto após %.2fs%@", waited, seen ? "" : " (sem ver o texto na caixa)"))
+        } }
     }
 
     /// Lê o texto selecionado simulando Cmd+C (para apps que não o expõem por acessibilidade).
