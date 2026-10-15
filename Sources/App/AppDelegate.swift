@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DataStore.shared.importSnippetsFile()
         DataStore.shared.importStyleFile()
         AudioArchive.prune()
+        _ = MeetingController.shared
         AudioArchive.prewarmEncoder()
         // Ficheiros de importação (do MCP ou à mão) entram sem reiniciar; os áudios velhos saem de hora a hora.
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
@@ -60,6 +61,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.$phase.sink { [weak self] phase in self?.refreshStatusTitle(phase) }.store(in: &cancellables)
         }
         OverlayController.shared.applyVisibilitySetting()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let meeting = MeetingController.shared
+        guard meeting.transitioning || meeting.state == .recording || meeting.state == .paused else { return .terminateNow }
+        Task { await meeting.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -131,6 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case .recording = controller.phase { recording = true }
         menu.addItem(item(recording ? "Parar ditado" : "Iniciar ditado", #selector(toggleDictation)))
         menu.addItem(item("Mostrar notas", #selector(openNotes)))
+        menu.addItem(item("Reuniões…", #selector(openMeetings)))
+        let meeting = MeetingController.shared
+        if meeting.state == .recording || meeting.state == .paused {
+            menu.addItem(item("Terminar reunião", #selector(finishMeeting)))
+        } else if meeting.canStart {
+            menu.addItem(item("Iniciar reunião", #selector(startMeeting)))
+        }
         let copy = item("Copiar último ditado", controller.lastResult.isEmpty ? nil : #selector(copyLast))
         menu.addItem(copy) // desativado (não escondido) quando ainda não há ditado
         if controller.canRetry { menu.addItem(item("Tentar outra vez o ditado que falhou", #selector(retryLast))) }
@@ -237,6 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func togglePause() { controller.hotkeys.paused.toggle() }
     @objc private func openSettingsAction() { openSettings() }
+    @objc private func openMeetings() { MeetingsWindow.shared.show() }
+    @objc private func startMeeting() { MeetingsWindow.shared.show(); Task { await MeetingController.shared.start() } }
+    @objc private func finishMeeting() { MeetingsWindow.shared.show(); Task { await MeetingController.shared.finish() } }
     @objc private func openNotes() { NotesWindow.shared.show() }
     @objc private func openHistory() { SettingsNavigation.shared.section = .history; openSettings() }
     @objc private func openAudios() { SettingsNavigation.shared.section = .audios; openSettings() }

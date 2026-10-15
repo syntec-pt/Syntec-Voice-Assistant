@@ -10,6 +10,16 @@ if CommandLine.arguments.contains("--test-statusicon") {
 } else if CommandLine.arguments.contains("--print-settings") {
     SettingsDump.run()
     exit(0)
+} else if CommandLine.arguments.contains("--test-meeting") {
+    let coreOK = MeetingTests.run()
+    let storeOK = MainActor.assumeIsolated { MeetingStoreTests.run() }
+    MainActor.assumeIsolated {
+        _ = Task { @MainActor in
+            let audioOK = await MeetingAudioTests.run()
+            exit(coreOK && storeOK && audioOK ? 0 : 1)
+        }
+    }
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--test-learner") {
     exit(LearnerTests.run() ? 0 : 1)
 } else if CommandLine.arguments.contains("--test-hotkeys") {

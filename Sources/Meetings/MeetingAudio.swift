@@ -1,0 +1,208 @@
+import AVFoundation
+import CoreAudio
+import Foundation
+
+struct MeetingAudioBlock {
+    let source: MeetingSource
+    let start: Double
+    let end: Double
+    let filename: String
+}
+
+/// A callback só copia PCM para uma fila limitada. Conversão, cortes e disco correm na fila de trabalho.
+final class MeetingAudioWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "agency.syntec.meeting.writer")
+    private let slots = DispatchSemaphore(value: 64)
+    private let overflowNotice = DispatchSemaphore(value: 1)
+    private var chunker = MeetingChunker()
+    private var converter: AVAudioConverter?
+    private var inputFormat: AVAudioFormat?
+    private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+    private let folder: URL
+    private let prefix: String
+    private let source: MeetingSource
+    private let origin: Double
+    private var blockOffset = 0.0
+    private var expectedTime: Double?
+    private let onBlock: (MeetingAudioBlock) -> Void
+    private let onFailure: (String) -> Void
+    private var failed = false
+
+    init(folder: URL, meetingID: UUID, source: MeetingSource, offset: Double,
+         onBlock: @escaping (MeetingAudioBlock) -> Void, onFailure: @escaping (String) -> Void) {
+        self.folder = folder; self.source = source
+        origin = ProcessInfo.processInfo.systemUptime - offset
+        prefix = "reuniao_\(meetingID.uuidString)_\(source.rawValue)_\(UUID().uuidString)"
+        self.onBlock = onBlock; self.onFailure = onFailure
+    }
+
+    func accept(_ buffer: AVAudioPCMBuffer, hostTime: UInt64? = nil) {
+        let time = (hostTime.map { AVAudioTime.seconds(forHostTime: $0) } ?? ProcessInfo.processInfo.systemUptime) - origin
+        guard slots.wait(timeout: .now()) == .success else {
+            // A fila é limitada mesmo se o disco bloquear. Nunca esconder uma lacuna de áudio.
+            if overflowNotice.wait(timeout: .now()) == .success {
+                DispatchQueue.main.async { self.onFailure("A gravação não acompanhou o áudio de \(self.source.label).") }
+            }
+            return
+        }
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else {
+            slots.signal()
+            if overflowNotice.wait(timeout: .now()) == .success {
+                DispatchQueue.main.async { self.onFailure("Não foi possível reservar memória para o áudio.") }
+            }
+            return
+        }
+        copy.frameLength = buffer.frameLength
+        let src = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for (from, to) in zip(src, dst) {
+            if let a = from.mData, let b = to.mData { memcpy(b, a, Int(from.mDataByteSize)) }
+        }
+        queue.async {
+            defer { self.slots.signal() }
+            guard !self.failed else { return }
+            self.convert(copy, at: time)
+        }
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer, at time: Double) {
+        if expectedTime == nil || abs(time - expectedTime!) > 0.25 {
+            if let piece = chunker.finish() { write(piece) }
+            chunker = MeetingChunker()
+            blockOffset = max(0, time)
+            inputFormat = nil
+            converter = nil
+        }
+        expectedTime = time + Double(buffer.frameLength) / buffer.format.sampleRate
+        if inputFormat != buffer.format {
+            inputFormat = buffer.format
+            converter = AVAudioConverter(from: buffer.format, to: target)
+        }
+        guard let converter,
+              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / buffer.format.sampleRate) + 64) else {
+            fail("Não foi possível converter o áudio de \(source.label)."); return
+        }
+        var fed = false
+        var error: NSError?
+        converter.convert(to: output, error: &error) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true; status.pointee = .haveData; return buffer
+        }
+        if let error { fail(error.localizedDescription); return }
+        guard let samples = output.floatChannelData?[0] else { return }
+        for piece in chunker.append(Array(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))) { write(piece) }
+    }
+
+    private func write(_ piece: MeetingChunker.Piece) {
+        guard !failed else { return }
+        let filename = "\(prefix)_\(UUID().uuidString).wav"
+        do {
+            try AudioUtils.wavData(piece.samples).write(to: folder.appendingPathComponent(filename), options: .atomic)
+            let start = blockOffset + Double(piece.start) / 16_000
+            let block = MeetingAudioBlock(source: source, start: start, end: start + Double(piece.samples.count) / 16_000, filename: filename)
+            DispatchQueue.main.async { self.onBlock(block) }
+        } catch { fail("Falhou a escrita do áudio de \(source.label): \(error.localizedDescription)") }
+    }
+
+    private func fail(_ message: String) {
+        guard !failed else { return }; failed = true
+        DispatchQueue.main.async { self.onFailure(message) }
+    }
+
+    /// Chamado depois de desligar a fonte. A continuação fica atrás de todos os blocos no MainActor.
+    func finish() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if let piece = self.chunker.finish() { self.write(piece) }
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+    }
+}
+
+final class MeetingMicrophoneCapture {
+    private let engine = AVAudioEngine()
+    private var installed = false
+    private var observer: NSObjectProtocol?
+    var onInterruption: (() -> Void)?
+    func start(writer: MeetingAudioWriter) throws {
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 else { throw EngineError("Nenhum microfone disponível.") }
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
+            writer.accept(buffer, hostTime: time.isHostTimeValid ? time.hostTime : nil)
+        }
+        installed = true
+        do {
+            engine.prepare(); try engine.start()
+            observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                object: engine, queue: .main) { [weak self] _ in self?.onInterruption?() }
+        }
+        catch { stop(); throw error }
+    }
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
+        if installed { engine.inputNode.removeTap(onBus: 0); installed = false }
+        engine.stop()
+    }
+}
+
+/// Tap privado e sem silenciar a saída. O agregado contém apenas o tap, nunca mistura o microfone.
+@available(macOS 14.2, *)
+final class MeetingSystemCapture {
+    private var tap: AudioObjectID = 0
+    private var device: AudioObjectID = 0
+    private var proc: AudioDeviceIOProcID?
+
+    func start(writer: MeetingAudioWriter) throws {
+        do {
+            let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            description.name = "Reunião Syntec"
+            description.isPrivate = true
+            description.muteBehavior = .unmuted
+            try check(AudioHardwareCreateProcessTap(description, &tap), "criar a captura do som do Mac")
+            var asbd = AudioStreamBasicDescription()
+            var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+            try check(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &asbd), "ler o formato do som do Mac")
+            guard let format = AVAudioFormat(streamDescription: &asbd), asbd.mFormatID == kAudioFormatLinearPCM else {
+                throw EngineError("O formato do som do Mac não é PCM.")
+            }
+            let config: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "Reunião Syntec",
+                kAudioAggregateDeviceUIDKey: UUID().uuidString,
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceTapAutoStartKey: true,
+                kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString,
+                                                  kAudioSubTapDriftCompensationKey: true]]
+            ]
+            try check(AudioHardwareCreateAggregateDevice(config as CFDictionary, &device), "criar o dispositivo de captura")
+            try check(AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil) { _, input, timestamp, _, _ in
+                let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+                guard let first = buffers.first, asbd.mBytesPerFrame > 0 else { return }
+                let frames = AVAudioFrameCount(first.mDataByteSize / asbd.mBytesPerFrame)
+                guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+                buffer.frameLength = frames
+                let destination = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+                guard buffers.count == destination.count else { return }
+                for (from, to) in zip(buffers, destination) {
+                    guard from.mDataByteSize <= to.mDataByteSize else { return }
+                    if let a = from.mData, let b = to.mData { memcpy(b, a, Int(from.mDataByteSize)) }
+                }
+                writer.accept(buffer, hostTime: timestamp.pointee.mFlags.contains(.hostTimeValid) ? timestamp.pointee.mHostTime : nil)
+            }, "ligar a captura do som do Mac")
+            try check(AudioDeviceStart(device, proc), "iniciar a captura do som do Mac")
+        } catch { stop(); throw error }
+    }
+    func stop() {
+        if let proc { AudioDeviceStop(device, proc); AudioDeviceDestroyIOProcID(device, proc) }
+        proc = nil
+        if device != 0 { AudioHardwareDestroyAggregateDevice(device); device = 0 }
+        if tap != 0 { AudioHardwareDestroyProcessTap(tap); tap = 0 }
+    }
+    private func check(_ status: OSStatus, _ action: String) throws {
+        guard status == noErr else { throw EngineError("Não foi possível \(action) (\(status)). Verifica a autorização de gravação de áudio do sistema nas Definições do Sistema.") }
+    }
+    deinit { stop() }
+}

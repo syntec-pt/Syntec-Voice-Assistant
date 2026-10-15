@@ -61,6 +61,7 @@ targets:
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: O Syntec Voice Assistant usa o microfone para transcrever o que dizes.
+        NSAudioCaptureUsageDescription: O Syntec Voice Assistant capta o som do Mac para transcrever as tuas reuniões.
         NSHumanReadableCopyright: Syntec
     entitlements:
       path: Resources/SyntecVoiceAssistant.entitlements

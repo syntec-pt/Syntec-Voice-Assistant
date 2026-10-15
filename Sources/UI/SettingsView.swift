@@ -695,7 +695,7 @@ struct AudiosPane: View {
     private func reload() {
         let fm = FileManager.default
         files = ((try? fm.contentsOfDirectory(at: AudioArchive.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
-            .filter { ["m4a", "wav"].contains($0.pathExtension) }
+            .filter { ["m4a", "wav"].contains($0.pathExtension) && !$0.lastPathComponent.hasPrefix("reuniao_") }
             .sorted { (Self.date($0) ?? .distantPast) > (Self.date($1) ?? .distantPast) }
     }
 

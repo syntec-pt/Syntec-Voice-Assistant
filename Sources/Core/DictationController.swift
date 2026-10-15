@@ -64,6 +64,14 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     // MARK: Ciclo
 
     func begin(mode: DictationMode) {
+        guard !MeetingController.shared.blocksDictation else {
+            resetTask?.cancel()
+            phase = .failed("Ditado indisponível durante a reunião.")
+            OverlayController.shared.show()
+            scheduleReset(after: 4)
+            hotkeys.reset()
+            return
+        }
         DiagLog.write("ditado: início (\(mode.rawValue))")
         guard !isBusy else { DiagLog.write("ditado: ignorado, ainda a processar o anterior"); return }
         resetTask?.cancel()
@@ -342,6 +350,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     /// Volta a processar o áudio do último ditado que falhou, no sítio onde o cursor está agora.
     func retryLast() {
+        guard !MeetingController.shared.blocksDictation else { begin(mode: .handsFree); return }
         guard let f = failedAudio, !isBusy else { return }
         if case .recording = phase { return }
         resetTask?.cancel()

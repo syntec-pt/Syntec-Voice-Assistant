@@ -84,13 +84,15 @@ struct OpenAIProcessor: TextProcessor {
 /// OpenRouter: API compatível com a da OpenAI, dá acesso ao Claude e a outros modelos com uma só chave.
 struct OpenRouterProcessor: TextProcessor {
     var model: String = Settings.shared.openRouterModel
+    var providerOverride: String? = nil
+    var strictProvider = false
     var name: String { "OpenRouter \(model)" }
 
     func complete(system: String, user: String) async throws -> String {
-        let p = Settings.shared.openRouterCleanupProvider.trimmingCharacters(in: .whitespaces)
+        let p = (providerOverride ?? Settings.shared.openRouterCleanupProvider).trimmingCharacters(in: .whitespaces)
         return try await OpenRouter.chat(model: model, messages: [
             ["role": "system", "content": system], ["role": "user", "content": user],
-        ], provider: p.isEmpty ? nil : p)
+        ], provider: p.isEmpty ? nil : p, allowFallbacks: !strictProvider)
     }
 }
 
@@ -111,7 +113,7 @@ final class CostMeter: @unchecked Sendable {
 }
 
 enum OpenRouter {
-    static func chat(model: String, messages: [[String: Any]], maxTokens: Int = 4000, provider: String? = nil) async throws -> String {
+    static func chat(model: String, messages: [[String: Any]], maxTokens: Int = 4000, provider: String? = nil, allowFallbacks: Bool = true) async throws -> String {
         guard let key = Keychain.get(.openrouter) else { throw EngineError("Falta a chave do OpenRouter.") }
         var req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
         req.httpMethod = "POST"
@@ -123,7 +125,11 @@ enum OpenRouter {
         // Limpar texto não precisa de raciocínio longo.
         body["reasoning"] = ["effort": "low", "exclude": true]
         // Fornecedor preferido primeiro; se estiver em baixo, o OpenRouter usa outro em vez de falhar.
-        if let provider { body["provider"] = ["order": [provider], "allow_fallbacks": true] }
+        if let provider {
+            var preferences: [String: Any] = ["order": [provider], "allow_fallbacks": allowFallbacks]
+            if !allowFallbacks { preferences["only"] = [provider] }
+            body["provider"] = preferences
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0

@@ -50,15 +50,17 @@ struct OpenAICompatibleTranscription: TranscriptionEngine {
 /// Modelos de transcrição dedicados (Whisper, Scribe, Voxtral...) usam /audio/transcriptions;
 /// modelos multimodais (Gemini...) recebem o áudio por /chat/completions.
 struct OpenRouterTranscription: TranscriptionEngine {
+    var modelOverride: String? = nil
+    var providerOverride: String? = nil
     var name: String {
-        let p = Settings.shared.openRouterTranscribeProvider
-        return "OpenRouter \(Settings.shared.openRouterTranscribeModel)" + (p.isEmpty ? "" : " via \(p)")
+        let p = providerOverride ?? Settings.shared.openRouterTranscribeProvider
+        return "OpenRouter \(modelOverride ?? Settings.shared.openRouterTranscribeModel)" + (p.isEmpty ? "" : " via \(p)")
     }
 
     func transcribe(samples: [Float], language: DictationLanguage, vocabulary: [String]) async throws -> String {
-        let model = Settings.shared.openRouterTranscribeModel
+        let model = modelOverride ?? Settings.shared.openRouterTranscribeModel
         let t0 = Date()
-        let isDedicated = await OpenRouterCatalog.shared.isTranscriptionModel(model)
+        let isDedicated = modelOverride != nil ? true : await OpenRouterCatalog.shared.isTranscriptionModel(model)
         DiagLog.write(String(format: "tempo: catálogo %.2fs", Date().timeIntervalSince(t0)))
         guard isDedicated else { return try await viaChat(model, samples, language, vocabulary) }
         // Vocabulário do dicionário (keyterms): só alguns modelos aceitam; os outros devolvem 400.
@@ -84,7 +86,7 @@ struct OpenRouterTranscription: TranscriptionEngine {
         field("model", model)
         if let code = language.whisperCode { field("language", code) }
         for t in keyterms { field("keyterms[]", t) }
-        let provider = Settings.shared.openRouterTranscribeProvider.trimmingCharacters(in: .whitespaces)
+        let provider = (providerOverride ?? Settings.shared.openRouterTranscribeProvider).trimmingCharacters(in: .whitespaces)
         if !provider.isEmpty {
             // Só este fornecedor, sem passar para outro se falhar.
             let pref: [String: Any] = ["only": [provider], "order": [provider], "allow_fallbacks": false]

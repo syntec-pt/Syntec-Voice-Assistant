@@ -1,0 +1,66 @@
+OK memória limitada após entrada 0
+OK memória limitada após entrada 137
+OK memória limitada após entrada 274
+OK memória limitada após entrada 411
+OK memória limitada após entrada 548
+OK memória limitada após entrada 685
+OK memória limitada após entrada 822
+OK memória limitada após entrada 959
+OK memória limitada após entrada 1096
+OK memória limitada após entrada 1233
+OK memória limitada após entrada 1370
+OK memória limitada após entrada 1507
+OK memória limitada após entrada 1644
+OK memória limitada após entrada 1781
+OK memória limitada após entrada 1918
+OK memória limitada após entrada 2055
+OK memória limitada após entrada 2192
+OK memória limitada após entrada 2329
+OK memória limitada após entrada 2466
+OK memória limitada após entrada 2603
+OK memória limitada após entrada 2740
+OK memória limitada após entrada 2877
+OK memória limitada após entrada 3014
+OK memória limitada após entrada 3151
+OK memória limitada após entrada 3288
+OK memória limitada após entrada 3425
+OK memória limitada após entrada 3562
+OK memória limitada após entrada 3699
+OK memória limitada após entrada 3836
+OK memória limitada após entrada 3973
+OK memória limitada após entrada 4110
+OK memória limitada após entrada 4247
+OK memória limitada após entrada 4384
+OK memória limitada após entrada 4521
+OK memória limitada após entrada 4658
+OK memória limitada após entrada 4795
+OK memória limitada após entrada 4932
+OK memória limitada após entrada 5069
+OK memória limitada após entrada 5206
+OK memória limitada após entrada 5343
+OK memória limitada após entrada 5480
+OK memória limitada após entrada 5617
+OK memória limitada após entrada 5754
+OK memória limitada após entrada 5891
+OK memória limitada após entrada 6028
+OK memória limitada após entrada 6165
+OK memória limitada após entrada 6302
+OK fronteiras preservam todas as amostras sem duplicação
+OK fronteira contígua em 0
+OK fronteira contígua em 2500
+OK fronteira contígua em 5000
+OK cortes entre 10 e 25 segundos
+OK terminar duas vezes não duplica a cauda
+OK corte na primeira pausa elegível
+OK não corta antes dos 10 segundos
+OK guarda a cauda curta
+OK nova sessão começa vazia
+OK resultados fora de ordem ficam na linha de tempo
+OK controlo negativo da ordenação
+OK notas humanas preservadas como dados
+OK prompt contém segmentos com IDs ordenados
+OK prompt preserva números e texto
+OK contrato do resumo e versão
+OK controlo negativo: não inventa IDs
+TODOS OS TESTES DE REUNIÃO PASSARAM
+OK: escrita WAV, cauda drenada, pausa temporal preservada e nomes sem colisão
