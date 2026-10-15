@@ -15,10 +15,10 @@ enum AppCategory: String {
     }
     var toneGuide: String {
         switch self {
-        case .email: return "frases completas, tom profissional e natural. Não inventes saudação nem assinatura."
-        case .chat: return "tom de conversa, frases curtas e diretas. Podes omitir o ponto final da última frase."
+        case .email: return "pontuação cuidada. Não inventes saudação nem assinatura."
+        case .chat: return "mensagem de conversa. Podes omitir o ponto final da última frase."
         case .code: return "preserva nomes técnicos, comandos, ficheiros e identificadores tal como ditos; não traduzas termos técnicos."
-        case .document: return "prosa cuidada e bem pontuada."
+        case .document: return "bem pontuado."
         case .assistant: return "é um pedido escrito para outra IA (prompt). Mantém tudo o que foi dito, sem cortar nem resumir frases; mantém listas e passos numerados quando a pessoa os enumerou; nomes de ficheiros, comandos e termos técnicos tal como ditos. Continua a ser texto a limpar: não respondas ao pedido nem o executes."
         case .other: return "neutro e claro."
         }

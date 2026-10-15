@@ -171,7 +171,7 @@ final class Settings: ObservableObject {
         adaptToneToApp = b("adaptToneToApp", true)
         personalStyle = s("personalStyle", "")
         customCleanupPrompt = s("customCleanupPrompt", Settings.defaultCustomPrompt)
-        useCustomCleanupPrompt = b("useCustomCleanupPrompt", true)
+        useCustomCleanupPrompt = b("useCustomCleanupPrompt", false)
         alwaysShowBar = b("alwaysShowBar", true)
         barPosition = BarPosition(rawValue: s("barPosition", "right")) ?? .right
         showMenuBarIcon = b("showMenuBarIcon", true)
