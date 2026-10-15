@@ -25,6 +25,10 @@ enum MeetingTests {
         }
         check(pieces.dropLast().allSatisfy { (20 * rate...40 * rate).contains($0.samples.count) }, "cortes entre 20 e 40 segundos")
         check(chunker.finish() == nil, "terminar duas vezes não duplica a cauda")
+        let delays = [0.3, 0.2, 9.8, 0.4, 1.1]
+        check(MeetingLiveStats.percentile(delays, 0.5) == 0.4, "ao vivo: mediana dos atrasos")
+        check(MeetingLiveStats.percentile(delays, 0.95) == 9.8, "ao vivo: p95 apanha a frase lenta")
+        check(MeetingLiveStats.percentile([], 0.5) == nil, "ao vivo: sem frases não inventa atraso")
         var paused = MeetingChunker(rate: rate)
         let voice = [Float](repeating: 0.2, count: 21 * rate)
         let silence = [Float](repeating: 0, count: rate)

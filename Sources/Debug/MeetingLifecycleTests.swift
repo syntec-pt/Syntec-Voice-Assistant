@@ -31,6 +31,7 @@ enum MeetingLifecycleTests {
         var language: DictationLanguage?
         var terms: [String] = []
         var dependencies = MeetingDependencies()
+        dependencies.liveTranscription = { false }
         dependencies.now = { now }
         dependencies.wait = { seconds in now = now.addingTimeInterval(seconds); await Task.yield() }
         dependencies.startIssue = { nil }

@@ -28,6 +28,8 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private let onFailure: (String) -> Void
     private var failed = false
     private let onMeter: (Float, Double, Bool) -> Void
+    /// PCM a 16 kHz mono para a transcrição ao vivo. Definido antes de a captura arrancar.
+    var onPCM: (([Float]) -> Void)?
     private var meterPeak: Float = 0
     private var meterSeconds = 0.0
     private var meterZero = true
@@ -96,6 +98,7 @@ final class MeetingAudioWriter: @unchecked Sendable {
         if let error { fail(error.localizedDescription); return }
         guard let samples = output.floatChannelData?[0] else { return }
         let pcm = Array(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
+        onPCM?(pcm)
         // O nível sai no máximo 10 vezes por segundo: cada envio redesenha a janela e a pílula.
         meterPeak = max(meterPeak, AudioUtils.rms(pcm)); meterSeconds += Double(pcm.count) / 16_000
         meterZero = meterZero && pcm.allSatisfy { $0 == 0 }

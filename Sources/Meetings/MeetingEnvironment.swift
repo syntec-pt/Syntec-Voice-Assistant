@@ -33,6 +33,8 @@ struct MeetingDependencies {
         return nil
     }
     var outputRunning: () -> Bool = { MeetingAudioProcesses.outputIsRunning() }
+    /// Transcrição ao vivo do som do Mac, no próprio Mac. Os testes sem interface desligam-na.
+    var liveTranscription: () -> Bool = { true }
 }
 
 enum MeetingNetworkError {

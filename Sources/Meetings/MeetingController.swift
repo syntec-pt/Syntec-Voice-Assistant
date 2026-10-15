@@ -10,6 +10,8 @@ final class MeetingController: ObservableObject {
     @Published private(set) var state: MeetingState = .idle
     @Published private(set) var sourceStatus: [MeetingSource: String] = [:]
     @Published private(set) var levels: [MeetingSource: Float] = [:]
+    /// Últimas frases do som do Mac, transcritas no próprio Mac enquanto a pessoa fala.
+    @Published private(set) var liveText = ""
     @Published private(set) var issue = ""
     @Published private(set) var transitioning = false
     @Published private var running = Set<String>()
@@ -33,6 +35,9 @@ final class MeetingController: ObservableObject {
     private var systemHeardSignal = false
     private var checkingSystem = false
     private var captureFailed = false
+    private var live: MeetingLiveTranscriber?
+    private var liveDelays: [Double] = []
+    private var liveFinals: [String] = []
     var blocksDictation: Bool { transitioning || [.recording, .paused, .resuming, .finalizing].contains(state) }
     var canStart: Bool { !blocksDictation && !summarizing }
     var now: Date { dependencies.now() }
@@ -106,6 +111,7 @@ final class MeetingController: ObservableObject {
                 }
             })
         writers[source] = writer
+        if source == .system, dependencies.liveTranscription() { startLive(writer: writer, meeting: meeting) }
         let capture = dependencies.capture(source); captures[source] = capture
         if source == .microphone {
             capture.onInterruption = { [weak self] in
@@ -122,6 +128,7 @@ final class MeetingController: ObservableObject {
     private func stopSource(_ source: MeetingSource) async {
         captures.removeValue(forKey: source)?.stop()
         if let writer = writers.removeValue(forKey: source) { await writer.finish() }
+        if source == .system, let session = live { live = nil; await session.stop() }
         tokens.removeValue(forKey: source); levels[source] = 0
     }
     private func stopSources() async {
@@ -193,6 +200,45 @@ final class MeetingController: ObservableObject {
         showFailure("Não foi possível retomar a gravação após três tentativas. \(reason).")
     }
 
+    /// Uma sessão por arranque do som do Mac: depois de um intervalo o relógio recomeça e o atraso continua certo.
+    private func startLive(writer: MeetingAudioWriter, meeting: Meeting) {
+        let offset = max(0, now.timeIntervalSince(meeting.startedAt))
+        let file = AppPaths.support.appendingPathComponent("reunioes-ao-vivo", isDirectory: true)
+            .appendingPathComponent("\(meeting.id.uuidString).tsv")
+        let session = MeetingLiveTranscriber(onPartial: { [weak self] text in
+            Task { @MainActor in self?.showLive(partial: text) }
+        }, onFinal: { [weak self] final in
+            Task { @MainActor in self?.recordLive(final, offset: offset, file: file) }
+        })
+        live = session
+        writer.onPCM = { [weak session] samples in session?.feed(samples) }
+        let locale = MeetingLiveTranscriber.locale(for: dependencies.language())
+        Task {
+            do { try await session.start(locale: locale); DiagLog.write("ao vivo: a ouvir o som do Mac (\(locale.identifier))") }
+            catch { DiagLog.write("ao vivo: não arrancou: \(error.localizedDescription)") }
+        }
+    }
+    private func showLive(partial: String) {
+        liveText = (liveFinals.suffix(1) + [partial]).joined(separator: " ")
+    }
+    private func recordLive(_ final: MeetingLiveTranscriber.Final, offset: Double, file: URL) {
+        liveDelays.append(final.delay)
+        liveFinals.append(final.text); if liveFinals.count > 4 { liveFinals.removeFirst() }
+        liveText = liveFinals.suffix(2).joined(separator: " ")
+        let words = final.text.split(whereSeparator: { $0.isWhitespace }).count
+        DiagLog.write(String(format: "ao vivo: frase fechada %.2fs depois do fim (%d palavras)", final.delay, words))
+        let line = String(format: "%.1f\t%.2f\t", offset + final.audioEnd, final.delay) + final.text.replacingOccurrences(of: "\n", with: " ") + "\n"
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let handle = try? FileHandle(forWritingTo: file) {
+                defer { try? handle.close() }
+                try handle.seekToEnd(); try handle.write(contentsOf: Data(line.utf8))
+            } else {
+                try Data(("início_s\tatraso_s\ttexto\n" + line).utf8).write(to: file)
+            }
+        } catch { DiagLog.write("ao vivo: não foi possível guardar a frase: \(error.localizedDescription)") }
+    }
+
     private func systemMeter(seconds: Double, zero: Bool) {
         // Só vale até ao primeiro sinal real: a meio de uma chamada um silêncio também chega a zeros.
         if !zero { systemHeardSignal = true }
@@ -228,6 +274,8 @@ final class MeetingController: ObservableObject {
         guard [.recording, .paused, .resuming, .interrupted].contains(state), !transitioning, current != nil else { return }
         transitioning = true; generation += 1; sleepPending = false; setState(.finalizing)
         await stopSources(); closeGaps()
+        if !liveDelays.isEmpty { DiagLog.write(MeetingLiveStats.summary(liveDelays)) }
+        liveDelays = []; liveFinals = []; liveText = ""
         current?.endedAt = now; persist()
         if captureFailed { setState(.interrupted) }
         transitioning = false; pump()

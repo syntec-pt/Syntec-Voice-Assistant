@@ -103,6 +103,13 @@ private struct MeetingDetail: View {
                         }
                     }
                 }.foregroundStyle(Sy.t3)
+                if !controller.liveText.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Ao vivo · Outros (transcrito no Mac)").font(.sy(10.5)).foregroundStyle(Sy.t3)
+                        Text(controller.liveText).font(.sy(13)).lineLimit(2).truncationMode(.head)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
             if !meeting.issue.isEmpty { Text(meeting.issue).foregroundStyle(meeting.issue.hasPrefix("Recuperada:") ? Sy.t3 : Sy.mau) }
             if live {
