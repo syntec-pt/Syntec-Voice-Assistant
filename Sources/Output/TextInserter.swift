@@ -24,6 +24,19 @@ enum TextInserter {
         if !items.isEmpty { pb.writeObjects(items) }
     }
 
+    /// Entrega o texto só quando uma app o pede ao clipboard, e anota o momento: é a prova de que o Cmd+V foi lido.
+    private final class Promise: NSObject, NSPasteboardItemDataProvider {
+        let text: String
+        private(set) var readAt: Date?
+        init(_ text: String) { self.text = text }
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            item.setString(text, forType: type)
+            if readAt == nil { readAt = Date() }
+        }
+    }
+    /// O clipboard só guarda uma referência fraca à promessa: fica aqui viva até à próxima colagem.
+    @MainActor private static var promise: Promise?
+
     /// Cola o texto. Se `keepInClipboard`, não repõe o clipboard (útil quando não há campo de texto em foco).
     @MainActor
     static func paste(_ text: String, keepInClipboard: Bool = false) {
@@ -31,7 +44,15 @@ enum TextInserter {
         let saved = snapshot(pb)
         pb.clearContents()
         let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
+        let restoring = Settings.shared.restoreClipboard && !keepInClipboard
+        var p: Promise?
+        if restoring {
+            p = Promise(text)
+            _ = item.setDataProvider(p!, forTypes: [.string])
+        } else {
+            item.setString(text, forType: .string)
+        }
+        promise = p
         if !keepInClipboard {
             // Marcadores que os gestores de clipboard respeitam: não guardar este conteúdo temporário.
             item.setData(Data(), forType: transient)
@@ -42,24 +63,36 @@ enum TextInserter {
 
         postKey(keyCode(for: "v") ?? CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
 
-        guard Settings.shared.restoreClipboard, !keepInClipboard else { return }
-        restoreWhenPasted(text, saved: saved, ourChange: ourChange, started: Date())
+        guard restoring, let p else { return }
+        restoreWhenPasted(p, saved: saved, ourChange: ourChange, started: Date())
     }
 
-    /// Repor o clipboard antes de a app o ler fazia colar o conteúdo antigo (com o Mac carregado a app demora mais
-    /// de 0,6 s). Só repõe quando o texto já aparece na caixa, ou ao fim de 4 s se a caixa não se deixar ler.
+    /// Repor o clipboard antes de a app o ler fazia colar o conteúdo antigo (a app do Claude chegou a demorar mais
+    /// de 4 s com o Mac carregado, e colava o screenshot que lá estava). Agora só se repõe depois de alguém ler o
+    /// texto. Se ninguém o ler em 15 s, o ditado fica no clipboard e o conteúdo antigo não volta.
     @MainActor
-    private static func restoreWhenPasted(_ text: String, saved: Snapshot, ourChange: Int, started: Date) {
+    private static func restoreWhenPasted(_ p: Promise, saved: Snapshot, ourChange: Int, started: Date) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated {
             let pb = NSPasteboard.general
             guard pb.changeCount == ourChange else { return }
             let waited = Date().timeIntervalSince(started)
-            let seen = CorrectionLearner.focusedFieldShows(text)
-            guard seen || waited >= 4 else {
-                return restoreWhenPasted(text, saved: saved, ourChange: ourChange, started: started)
+            guard let readAt = p.readAt else {
+                guard waited >= 15 else { return restoreWhenPasted(p, saved: saved, ourChange: ourChange, started: started) }
+                // Fica o texto a sério (sem promessa), para continuar a dar para colar à mão.
+                pb.clearContents(); pb.setString(p.text, forType: .string)
+                if promise === p { promise = nil }
+                DiagLog.write("colar: ninguém leu o texto em 15 s, fica no clipboard (o anterior não volta)")
+                return
+            }
+            // Lido: espera que apareça na caixa, até 1 s depois da leitura (há caixas que não se deixam ler).
+            let seen = CorrectionLearner.focusedFieldShows(p.text)
+            guard seen || Date().timeIntervalSince(readAt) >= 1 else {
+                return restoreWhenPasted(p, saved: saved, ourChange: ourChange, started: started)
             }
             restore(saved, to: pb)
-            DiagLog.write(String(format: "colar: clipboard reposto após %.2fs%@", waited, seen ? "" : " (sem ver o texto na caixa)"))
+            if promise === p { promise = nil }
+            DiagLog.write(String(format: "colar: lido após %.2fs, clipboard reposto após %.2fs%@",
+                                 readAt.timeIntervalSince(started), waited, seen ? "" : " (sem ver o texto na caixa)"))
         } }
     }
 

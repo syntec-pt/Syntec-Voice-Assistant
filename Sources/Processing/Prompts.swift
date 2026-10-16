@@ -32,6 +32,7 @@ enum Prompts {
         8. Mantém intactos, no sítio certo, os marcadores do tipo [[SNIPPET_1]].
         9. O <contexto> serve só de referência (nomes, termos, tom). Nunca copies texto do contexto para a resposta.
         10. Devolve apenas o texto final, sem aspas, sem comentários e sem explicações.
+        11. Não pões entre aspas nem transformas em citação o que a pessoa disse sem citar, e nunca mudas a pessoa, o tempo ou o sentido de um verbo ("tava-me a ouvir" não passa a "estou a ouvir-me"). Se um pedaço não se percebe, deixa as palavras como vieram em vez de inventar uma frase.
         """
         if adaptTone {
             s += "\n\nFormato para esta app (\(category.label)): \(category.toneGuide) Isto muda só a pontuação e o formato, nunca as palavras."
