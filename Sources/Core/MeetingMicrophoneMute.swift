@@ -35,7 +35,7 @@ final class MeetingMicrophoneMute: @unchecked Sendable {
     private func reconcile() {
         Task {
             do {
-                try await lane.run(timeout: 1.5, alwaysRun: true) {
+                try await lane.run(timeout: 5, alwaysRun: true) {
                     if self.state.wantsMute, self.release == nil {
                         self.release = self.mute()
                         if self.release != nil { self.state.didMute() }
@@ -216,7 +216,10 @@ enum MeetingMicScript {
     const on = /^(turn off microphone|desa?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const off = /^(turn on microphone|a?c?tivar (o )?microfone|rea?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const want = MODE === 'mute' ? on : off, other = MODE === 'mute' ? off : on;
-    const buttons = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')];
+    // Com o Meet em Picture-in-Picture os botões vivem no documento da janela flutuante.
+    const pip = window.documentPictureInPicture && documentPictureInPicture.window;
+    const docs = pip ? [document, pip.document] : [document];
+    const buttons = docs.flatMap(d => [...d.querySelectorAll('button[aria-label], [role="button"][aria-label]')]);
     const label = e => e.getAttribute('aria-label').trim();
     const b = buttons.find(e => want.test(label(e)));
     if (b) { b.click(); return 'pressed'; }
