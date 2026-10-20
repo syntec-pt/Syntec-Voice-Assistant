@@ -119,7 +119,10 @@ enum MeetingMicAX {
         var foundApp = false
         // Só procura numa app que esteja a usar o microfone: sem chamada, não liga a acessibilidade do Chrome.
         let inputs = try? MeetingAudioProcesses.inputBundleIDs()
-        for (id, name) in [("us.zoom.xos", "Zoom"), ("com.google.Chrome", "Meet")] {
+        // Browsers Chromium: mesma árvore AX do Meet e áudio num helper com o mesmo prefixo.
+        let targets = [("us.zoom.xos", "Zoom"), ("com.google.Chrome", "Meet"), ("com.brave.Browser", "Meet"),
+                       ("company.thebrowser.Browser", "Meet"), ("com.microsoft.edgemac", "Meet")]
+        for (id, name) in targets {
             if let inputs, !inputs.contains(where: { $0 == id || $0.hasPrefix(id + ".") }) { continue }
             for process in NSRunningApplication.runningApplications(withBundleIdentifier: id) {
                 foundApp = true
@@ -161,7 +164,10 @@ enum MeetingMicAX {
                 if !alreadyOff { DiagLog.write("reunião-mic: não encontrado (\(name))") }
             }
         }
-        if !foundApp { DiagLog.write("reunião-mic: não encontrado (Zoom e Meet)") }
+        if !foundApp {
+            let using = inputs.map { $0.sorted().joined(separator: ", ") } ?? "desconhecido"
+            DiagLog.write("reunião-mic: não encontrado (Zoom e Meet; microfone em uso por: \(using))")
+        }
         return nil
     }
     static func restore(_ target: Target) -> Bool {
