@@ -7,6 +7,7 @@ struct MeetingAudioBlock {
     let start: Double
     let end: Double
     let filename: String
+    var hasSpeech: Bool = true
 }
 
 /// A callback só copia PCM para uma fila limitada. Conversão, cortes e disco correm na fila de trabalho.
@@ -28,6 +29,8 @@ final class MeetingAudioWriter: @unchecked Sendable {
     private let onBlock: (MeetingAudioBlock) -> Void
     private let onFailure: (String) -> Void
     private var failed = false
+    private let acceptanceLock = NSLock()
+    private var accepting = true
     private let onMeter: (Float, Double, Bool) -> Void
     /// PCM a 16 kHz mono para a transcrição ao vivo. Definido antes de a captura arrancar.
     var onPCM: (([Float]) -> Void)?
@@ -46,6 +49,8 @@ final class MeetingAudioWriter: @unchecked Sendable {
     }
 
     func accept(_ buffer: AVAudioPCMBuffer, hostTime: UInt64? = nil) {
+        acceptanceLock.lock(); defer { acceptanceLock.unlock() }
+        guard accepting else { return }
         let time = (hostTime.map { AVAudioTime.seconds(forHostTime: $0) } ?? ProcessInfo.processInfo.systemUptime) - origin
         guard slots.wait(timeout: .now()) == .success else {
             // A fila é limitada mesmo se o disco bloquear. Nunca esconder uma lacuna de áudio.
@@ -127,7 +132,8 @@ final class MeetingAudioWriter: @unchecked Sendable {
         let filename = MeetingAudioName.make(meetingID: meetingID, source: source, start: start, end: end)
         do {
             try AudioUtils.wavData(piece.samples).write(to: folder.appendingPathComponent(filename), options: .atomic)
-            let block = MeetingAudioBlock(source: source, start: start, end: start + Double(piece.samples.count) / 16_000, filename: filename)
+            let block = MeetingAudioBlock(source: source, start: start, end: start + Double(piece.samples.count) / 16_000, filename: filename,
+                hasSpeech: MeetingVoice.seconds(piece.samples) >= MeetingVoice.minimumSeconds)
             DispatchQueue.main.async { self.onBlock(block) }
         } catch { fail("Falhou a escrita do áudio de \(source.label): \(error.localizedDescription)") }
     }
@@ -137,13 +143,17 @@ final class MeetingAudioWriter: @unchecked Sendable {
         DispatchQueue.main.async { self.onFailure(message) }
     }
 
+    func seal() { acceptanceLock.lock(); accepting = false; acceptanceLock.unlock() }
+
     /// Chamado depois de desligar a fonte. A continuação fica atrás de todos os blocos no MainActor.
     func finish() async {
         await withCheckedContinuation { continuation in
+            acceptanceLock.lock()
             queue.async {
                 if let piece = self.chunker.finish() { self.write(piece) }
                 DispatchQueue.main.async { continuation.resume() }
             }
+            acceptanceLock.unlock()
         }
     }
 }
@@ -172,20 +182,24 @@ private enum MeetingAudioJumpLog {
     }
 }
 
+@MainActor
 protocol MeetingCapture: AnyObject {
     var onInterruption: (() -> Void)? { get set }
-    func start(writer: MeetingAudioWriter) throws
-    func stop()
+    func start(writer: MeetingAudioWriter) async throws
+    func stop() async
 }
 
-final class MeetingMicrophoneCapture: MeetingCapture {
-    private let engine = AVAudioEngine()
+private final class MeetingMicrophoneDriver {
+    let uid: String
+    init(uid: String) { self.uid = uid }
+    private lazy var engine = AVAudioEngine()
     private var installed = false
     private var observer: NSObjectProtocol?
     var onInterruption: (() -> Void)?
     func start(writer: MeetingAudioWriter) throws {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         let node = engine.inputNode
-        try MicrophoneDevices.configure(node)
+        try MicrophoneDevices.configure(node, uid: uid)
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { throw EngineError("Nenhum microfone disponível.") }
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
@@ -200,6 +214,7 @@ final class MeetingMicrophoneCapture: MeetingCapture {
         catch { stop(); throw error }
     }
     func stop() {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         if let observer { NotificationCenter.default.removeObserver(observer); self.observer = nil }
         if installed { engine.inputNode.removeTap(onBus: 0); installed = false }
         engine.stop()
@@ -208,13 +223,14 @@ final class MeetingMicrophoneCapture: MeetingCapture {
 
 /// Tap privado e sem silenciar a saída. O agregado contém apenas o tap, nunca mistura o microfone.
 @available(macOS 14.2, *)
-final class MeetingSystemCapture: MeetingCapture {
+private final class MeetingSystemDriver {
     var onInterruption: (() -> Void)?
     private var tap: AudioObjectID = 0
     private var device: AudioObjectID = 0
     private var proc: AudioDeviceIOProcID?
 
     func start(writer: MeetingAudioWriter) throws {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         do {
             let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
             description.name = "Reunião Syntec"
@@ -256,6 +272,7 @@ final class MeetingSystemCapture: MeetingCapture {
         } catch { stop(); throw error }
     }
     func stop() {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         if let proc { AudioDeviceStop(device, proc); AudioDeviceDestroyIOProcID(device, proc) }
         proc = nil
         if device != 0 { AudioHardwareDestroyAggregateDevice(device); device = 0 }
@@ -264,5 +281,44 @@ final class MeetingSystemCapture: MeetingCapture {
     private func check(_ status: OSStatus, _ action: String) throws {
         guard status == noErr else { throw EngineError("Não foi possível \(action) (\(status)). Verifica a autorização de gravação de áudio do sistema nas Definições do Sistema.") }
     }
-    deinit { stop() }
+
+}
+
+/// Apenas a fila da captura lê e escreve o conteúdo desta caixa.
+private final class MeetingCaptureStorage<Driver>: @unchecked Sendable { var driver: Driver? }
+
+/// Cada instância tem a sua fila. Uma retoma cria outra instância se a anterior se perder.
+final class MeetingMicrophoneCapture: MeetingCapture {
+    var onInterruption: (() -> Void)?
+    private let lane = AudioOperationQueue("reunião.microfone")
+    private let storage = MeetingCaptureStorage<MeetingMicrophoneDriver>()
+    func start(writer: MeetingAudioWriter) async throws {
+        let uid = Settings.shared.microphoneUID, interruption = onInterruption
+        try await lane.run { [storage] in
+            let driver = MeetingMicrophoneDriver(uid: uid); storage.driver = driver
+            driver.onInterruption = interruption
+            do { try driver.start(writer: writer) }
+            catch { driver.stop(); storage.driver = nil; throw error }
+        }
+    }
+    func stop() async {
+        try? await lane.run(alwaysRun: true) { [storage] in storage.driver?.stop(); storage.driver = nil }
+    }
+}
+
+@available(macOS 14.2, *)
+final class MeetingSystemCapture: MeetingCapture {
+    var onInterruption: (() -> Void)?
+    private let lane = AudioOperationQueue("reunião.som-mac")
+    private let storage = MeetingCaptureStorage<MeetingSystemDriver>()
+    func start(writer: MeetingAudioWriter) async throws {
+        try await lane.run { [storage] in
+            let driver = MeetingSystemDriver(); storage.driver = driver
+            do { try driver.start(writer: writer) }
+            catch { driver.stop(); storage.driver = nil; throw error }
+        }
+    }
+    func stop() async {
+        try? await lane.run(alwaysRun: true) { [storage] in storage.driver?.stop(); storage.driver = nil }
+    }
 }

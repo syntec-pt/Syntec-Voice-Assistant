@@ -26,6 +26,9 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private var context: DictationContext?
     private var contextTask: Task<DictationContext, Never>?
     private var recordStart = Date()
+    private var captureID: UUID?
+    private var captureTask: Task<Void, Never>?
+    private var sampleWatchdog: Task<Void, Never>?
     private var mode: DictationMode = .pushToTalk
     private var resetTask: Task<Void, Never>?
     private var pipelineTask: Task<Void, Never>?
@@ -93,26 +96,67 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
         }
         meetingAudio.begin()
-        do {
-            try recorder.start()
-        } catch {
-            fail("Microfone: \(error.localizedDescription)")
-            hotkeys.reset()
-            return
+        let id = UUID(); captureID = id
+        phase = .recording(mode)
+        showOverlay()
+        captureTask = Task {
+            guard self.captureID == id else { return }
+            do {
+                try await recorder.start()
+                guard self.captureID == id else { return }
+                startChunking()
+                watchSamples(id: id, retry: true)
+            } catch {
+                guard self.captureID == id else { return }
+                captureID = nil
+                _ = recorder.stop()
+                fail("Microfone: \(error.localizedDescription)")
+                hotkeys.reset()
+            }
         }
         recordStart = Date()
         CostMeter.shared.reset()
-        startChunking()
         if (mode == .command ? s.commandProvider : s.cleanup) == .appleLocal { AppleLocalProcessor.prewarm() }
-        phase = .recording(mode)
         Sounds.play(.start)
         // Silencia depois do som de início, para ele ainda se ouvir.
-        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if case .recording = self.phase { self.meetingAudio.muteIfAllowed() } } }
-        showOverlay()
+        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if self.captureID == id { self.meetingAudio.muteIfAllowed() } } }
+    }
+
+    private func watchSamples(id: UUID, retry: Bool) {
+        sampleWatchdog?.cancel()
+        sampleWatchdog = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, captureID == id, recorder.sampleCount == 0 else { return }
+            if retry {
+                DiagLog.write("ditado: zero amostras após 2 s, a reiniciar o motor uma vez")
+                _ = recorder.stop()
+                do {
+                    try await recorder.start()
+                    guard captureID == id else { return }
+                    watchSamples(id: id, retry: false)
+                    return
+                } catch {
+                    guard captureID == id else { return }
+                    DiagLog.write("ditado: reinício falhou: \(error.localizedDescription)")
+                }
+            }
+            guard captureID == id else { return }
+            captureID = nil
+            stopChunking(discard: true); _ = recorder.stop()
+            hotkeys.reset()
+            fail("O microfone não está a enviar som. Tenta outra vez.")
+        }
+    }
+
+    private func closeCapture() {
+        captureID = nil
+        captureTask?.cancel(); captureTask = nil
+        sampleWatchdog?.cancel(); sampleWatchdog = nil
     }
 
     func cancel() {
         DiagLog.write("ditado: cancelado")
+        closeCapture()
         stopChunking(discard: true)
         _ = recorder.stop()
         meetingAudio.end()
@@ -127,6 +171,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     func finish() {
         guard case .recording = phase else { return }
+        closeCapture()
         chunkTimer?.invalidate(); chunkTimer = nil
         let samples = recorder.stop()
         level = 0

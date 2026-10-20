@@ -7,6 +7,8 @@ final class MeetingDetector: ObservableObject {
     @Published private(set) var prompt: MeetingDetection.Prompt?
     private var state = MeetingDetection.State()
     private var timer: Timer?
+    private var polling = false
+    private let detectionQueue = AudioOperationQueue("reunião.deteção")
     private var detectedApp: String?
     private var meetingID: UUID?
     private var settingsObservation: AnyCancellable?
@@ -23,13 +25,33 @@ final class MeetingDetector: ObservableObject {
         }
     }
     private func poll() {
-        guard Settings.shared.detectMeetings else { return }
-        let controller = MeetingController.shared
-        if controller.current?.id != meetingID || !controller.isActive { detectedApp = nil; meetingID = nil }
-        state = MeetingDetection.update(state, ids: MeetingAudioProcesses.inputBundleIDs(),
-            ownID: Bundle.main.bundleIdentifier ?? "agency.syntec.VoiceAssistant", now: .now,
-            recording: controller.isActive, detectedApp: detectedApp)
-        present()
+        guard !polling else { return }; polling = true
+        Task { @MainActor in
+            defer { polling = false }
+            let controller = MeetingController.shared
+            // O limite de 30 min funciona mesmo com a deteção de sugestões desligada ou HAL preso.
+            await controller.checkAutoFinish(absentSince: nil, detectedApp: nil)
+            do {
+                let ids = try await detectionQueue.run { try MeetingAudioProcesses.inputBundleIDs() }
+                if !controller.isActive {
+                    detectedApp = nil; meetingID = nil
+                } else if controller.current?.id != meetingID {
+                    // Sem app já detetada no início manual, só se aplica o limite de 30 min.
+                    detectedApp = state.since.keys.sorted().first
+                    meetingID = controller.current?.id
+                    state.absentSince = nil
+                }
+                state = MeetingDetection.update(state, ids: ids,
+                    ownID: Bundle.main.bundleIdentifier ?? "agency.syntec.VoiceAssistant", now: .now,
+                    recording: controller.isActive, detectedApp: detectedApp)
+                await controller.checkAutoFinish(absentSince: state.absentSince, detectedApp: detectedApp)
+                if Settings.shared.detectMeetings { present() }
+            } catch {
+                // Um erro HAL não é prova de que a app deixou de usar o microfone.
+                state.absentSince = nil
+                DiagLog.write("reunião: deteção indisponível: \(error.localizedDescription)")
+            }
+        }
     }
     private func present() {
         prompt = state.prompt

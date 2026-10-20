@@ -45,7 +45,7 @@ Task { @MainActor in
 RunLoop.main.run()
 SWIFT
 sources=( \
-    Sources/Audio/AudioRecorder.swift Sources/Audio/MicrophoneDevices.swift Sources/Audio/SystemAudio.swift \
+    Sources/Audio/AudioOperationQueue.swift Sources/Core/MeetingMicrophoneMute.swift Sources/Audio/AudioRecorder.swift Sources/Audio/MicrophoneDevices.swift Sources/Audio/SystemAudio.swift \
     Sources/Meetings/MeetingCore.swift Sources/Meetings/MeetingPrompts.swift Sources/Meetings/MeetingDetection.swift \
     Sources/Meetings/MeetingAudio.swift Sources/Meetings/MeetingController.swift Sources/Meetings/MeetingEnvironment.swift Sources/Meetings/MeetingLiveReplies.swift \
     Sources/Core/DictationController.swift Sources/Core/DictationMeetingAudio.swift \

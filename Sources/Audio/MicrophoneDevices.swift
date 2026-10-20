@@ -15,20 +15,26 @@ final class MicrophoneDevices: ObservableObject {
     static let shared = MicrophoneDevices()
     @Published private(set) var devices: [MicrophoneDevice] = []
     private var listener: AudioObjectPropertyListenerBlock?
+    private var reloading = false
+    private let listenerQueue = AudioOperationQueue("microfones.observação")
 
     init() {
         reload()
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.reload() }
         self.listener = listener
-        var property = Self.address(kAudioHardwarePropertyDevices)
-        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &property, .main, listener)
-        if status != noErr { DiagLog.write("microfone: não foi possível observar os dispositivos (\(status))") }
+        listenerQueue.submit {
+            var property = Self.address(kAudioHardwarePropertyDevices)
+            let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &property, .main, listener)
+            if status != noErr { DiagLog.write("microfone: não foi possível observar os dispositivos (\(status))") }
+        } completion: { _ in }
     }
 
     deinit {
         if let listener {
-            var property = Self.address(kAudioHardwarePropertyDevices)
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &property, .main, listener)
+            listenerQueue.submit(alwaysRun: true) {
+                var property = Self.address(kAudioHardwarePropertyDevices)
+                AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &property, .main, listener)
+            } completion: { _ in }
         }
     }
 
@@ -46,6 +52,7 @@ final class MicrophoneDevices: ObservableObject {
     }
 
     static func inputs() -> [MicrophoneDevice] {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         var property = address(kAudioHardwarePropertyDevices), size: UInt32 = 0
         let system = AudioObjectID(kAudioObjectSystemObject)
         guard AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size) == noErr, size > 0 else { return [] }
@@ -62,9 +69,19 @@ final class MicrophoneDevices: ObservableObject {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private func reload() { devices = Self.inputs() }
+    private func reload() {
+        guard !reloading else { return }; reloading = true
+        Task { @MainActor in
+            defer { self.reloading = false }
+            do {
+                let devices = try await AudioOperationQueue("microfones.lista").run { Self.inputs() }
+                self.devices = devices
+            } catch { DiagLog.write("microfone: enumeração indisponível: \(error.localizedDescription)") }
+        }
+    }
 
     static func defaultInput() -> AudioDeviceID {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         var property = address(kAudioHardwarePropertyDefaultInputDevice)
         var device = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &property, 0, nil, &size, &device) == noErr else {
@@ -78,8 +95,8 @@ final class MicrophoneDevices: ObservableObject {
     }
 
     /// Tem de correr antes de consultar o formato, instalar a captura ou preparar o motor.
-    static func configure(_ node: AVAudioInputNode) throws {
-        let uid = Settings.shared.microphoneUID
+    static func configure(_ node: AVAudioInputNode, uid: String) throws {
+        dispatchPrecondition(condition: .notOnQueue(.main))
         let devices = inputs(), fallback = defaultInput()
         var device = resolve(uid: uid, devices: devices, defaultDevice: fallback)
         if !uid.isEmpty && !devices.contains(where: { $0.uid == uid }) {

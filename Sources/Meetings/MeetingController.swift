@@ -35,6 +35,8 @@ final class MeetingController: ObservableObject {
     private var microphoneChange = 0
     private var systemHeardSignal = false
     private var captureFailed = false
+    private var lastSpeech: Date?
+    private var lastSpeechBlock: Date?
     private var live: MeetingLiveTranscriber?
     private var liveDelays: [Double] = []
     private var liveFinals: [String] = []
@@ -100,16 +102,20 @@ final class MeetingController: ObservableObject {
         store.context.insert(meeting); store.context.insert(MeetingHumanNotes(meetingID: meeting.id))
         current = meeting; sourceStatus = [:]; levels = [:]; captureFailed = false
         systemHeardSignal = false; generation += 1
+        lastSpeech = nil; lastSpeechBlock = nil
+        let revision = generation
         do {
             try store.save()
-            try startSource(.microphone, meeting: meeting)
+            try await startSource(.microphone, meeting: meeting)
+            guard revision == generation, !sleepPending else { await stopSources(); return }
             // Uma falha do sistema não deve perder a voz do microfone.
-            do { try startSource(.system, meeting: meeting) }
+            do { try await startSource(.system, meeting: meeting) }
             catch {
                 await stopSource(.system)
                 openGap(source: "system", reason: "Captura do som do Mac indisponível")
                 showFailure(error.localizedDescription); sourceStatus[.system] = "Sem captura"
             }
+            guard revision == generation, !sleepPending else { await stopSources(); return }
             setState(.recording)
             DiagLog.write("reunião: início \(meeting.id)")
         } catch {
@@ -117,7 +123,7 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    private func startSource(_ source: MeetingSource, meeting: Meeting) throws {
+    private func startSource(_ source: MeetingSource, meeting: Meeting) async throws {
         let token = UUID(); tokens[source] = token
         let writer = MeetingAudioWriter(folder: folder, meetingID: meeting.id, source: source,
             offset: max(0, now.timeIntervalSince(meeting.startedAt)),
@@ -133,6 +139,7 @@ final class MeetingController: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, self.tokens[source] == token else { return }
                     self.levels[source] = min(1, level * 8)
+                    if level > MeetingVoice.rmsThreshold { self.lastSpeech = self.now }
                     if source == .system { self.systemMeter(level: level, seconds: seconds, zero: zero) }
                 }
             })
@@ -147,18 +154,26 @@ final class MeetingController: ObservableObject {
                 }
             }
         }
-        try capture.start(writer: writer)
+        try await capture.start(writer: writer)
         sourceStatus[source] = source == .system && !systemHeardSignal ? "Sem som até agora" : "A captar"
     }
     private func stopSource(_ source: MeetingSource) async {
-        captures.removeValue(forKey: source)?.stop()
-        if let writer = writers.removeValue(forKey: source) { await writer.finish() }
-        if source == .system, let session = live { live = nil; await session.stop() }
+        let capture = captures.removeValue(forKey: source)
+        let writer = writers.removeValue(forKey: source)
+        let session = source == .system ? live : nil
+        if source == .system { live = nil }
         tokens.removeValue(forKey: source); levels[source] = 0
+        writer?.seal()
+        await capture?.stop()
+        if let writer { await writer.finish() }
+        await session?.stop()
     }
     private func stopSources() async {
         // Desliga ambas antes de esperar pela escrita das caudas.
-        for capture in captures.values { capture.stop() }
+        for writer in writers.values { writer.seal() }
+        await withTaskGroup(of: Void.self) { group in
+            for capture in captures.values { group.addTask { await capture.stop() } }
+        }
         captures = [:]
         for source in MeetingSource.allCases { await stopSource(source) }
     }
@@ -210,7 +225,8 @@ final class MeetingController: ObservableObject {
         for attempt in 1...3 {
             guard revision == generation, state == .resuming, !sleepPending else { return }
             do {
-                for source in sources { try startSource(source, meeting: current) }
+                for source in sources { try await startSource(source, meeting: current) }
+                guard revision == generation, state == .resuming, !sleepPending else { await stopSources(); return }
                 closeGaps(reason: reason); setState(.recording)
                 return
             } catch {
@@ -369,7 +385,21 @@ final class MeetingController: ObservableObject {
         } catch { showFailure(error.localizedDescription) }
     }
 
+    func checkAutoFinish(absentSince: Date?, detectedApp: String?) async {
+        guard state == .recording, !transitioning, let current,
+              let reason = MeetingAutoFinish.reason(now: now, started: current.startedAt,
+                lastSpeech: lastSpeech, lastSpeechBlock: lastSpeechBlock,
+                absentSince: absentSince, detectedApp: detectedApp) else { return }
+        DiagLog.write("reunião: terminada sozinha (\(reason))")
+        await finish()
+    }
+
     func receive(_ block: MeetingAudioBlock, meeting: Meeting) {
+        if block.hasSpeech, current?.id == meeting.id {
+            let date = meeting.startedAt.addingTimeInterval(block.end)
+            lastSpeechBlock = max(lastSpeechBlock ?? date, date)
+            lastSpeech = max(lastSpeech ?? date, date)
+        }
         do { try store.index(block, meetingID: meeting.id); pump() }
         catch { captureDidFail("Não foi possível guardar o índice dos blocos: \(error.localizedDescription)") }
     }

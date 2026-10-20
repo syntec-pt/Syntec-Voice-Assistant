@@ -6,11 +6,11 @@ enum MeetingDictationTests {
         var onLevel: ((Float) -> Void)?
         var sampleCount: Int { 0 }
         var starts = 0
-        func start() throws { starts += 1 }
+        func start() async throws { starts += 1 }
         func stop() -> [Float] { [] }
         func slice(_ range: Range<Int>) -> [Float] { [] }
     }
-    private static func beginDictation(audio: DictationMeetingAudio) -> Bool {
+    private static func beginDictation(audio: DictationMeetingAudio) async -> Bool {
         let s = Settings.shared
         let sounds = s.playSounds, cleanup = s.cleanup, dictionary = TestOverrides.dictionary
         s.playSounds = false; s.cleanup = .off; TestOverrides.dictionary = []
@@ -18,6 +18,7 @@ enum MeetingDictationTests {
         let recorder = Recorder()
         let dictation = DictationController(recorder: recorder, meetingAudio: audio, showOverlay: {}, hideOverlay: {})
         dictation.begin(mode: .handsFree)
+        await settle { recorder.starts == 1 }
         let recording = dictation.phase == .recording(.handsFree) && recorder.starts == 1
         dictation.finish()
         return recording && dictation.phase == .idle
@@ -44,9 +45,9 @@ enum MeetingDictationTests {
             await c.start()
             guard let meeting = c.current else { return false }
             let audio = DictationMeetingAudio(active: { c.isActive }, open: { c.dictationStarted() },
-                close: { c.dictationEnded() }, mute: { mutes += 1 }, restore: {})
+                close: { c.dictationEnded() }, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
             now = now.addingTimeInterval(10)
-            guard beginDictation(audio: audio) else { return false }
+            guard await beginDictation(audio: audio) else { return false }
             audio.begin(); audio.muteIfAllowed()
             guard try store.gaps(meeting.id).contains(where: { $0.reason == "Ditado" && $0.source == "microphone" && $0.end == nil }),
                   starts == 2, stops == 0, mutes == 0 else { return false }
@@ -67,16 +68,16 @@ enum MeetingDictationTests {
             guard calls == 2, partial.text.isEmpty, partial.failure == "eco das colunas", !other.text.isEmpty,
                   try store.gaps(meeting.id).last(where: { $0.reason == "Ditado" })?.end == 40 else { return false }
             await c.pause()
-            guard beginDictation(audio: audio) else { return false }
+            guard await beginDictation(audio: audio) else { return false }
             audio.begin(); audio.muteIfAllowed(); audio.end()
             await c.resume(); await c.willSleep()
-            guard c.state == .resuming, beginDictation(audio: audio) else { return false }
+            guard c.state == .resuming, await beginDictation(audio: audio) else { return false }
             audio.begin(); audio.muteIfAllowed(); audio.end()
             await c.didWake()
             let gaps = try store.gaps(meeting.id).filter { $0.reason == "Ditado" }
             await c.prepareToQuit()
             guard mutes == 0, gaps.count == 6, gaps.allSatisfy({ $0.end != nil }) else { return false }
-            let idle = DictationMeetingAudio(active: { false }, open: {}, close: {}, mute: { mutes += 1 }, restore: {})
+            let idle = DictationMeetingAudio(active: { false }, open: {}, close: {}, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
             idle.begin(); idle.muteIfAllowed(); idle.end()
             return mutes == 1
         } catch { print("FALHA ditado na reunião: \(error)"); return false }

@@ -221,6 +221,7 @@ struct GeneralPane: View {
                     .font(.sy(12.5)).foregroundStyle(Sy.t3)
             }
             Toggle("Silenciar o som do Mac enquanto ditas", isOn: $s.muteWhileDictating)
+            Toggle("Desligar o microfone da reunião (Zoom e Meet) enquanto ditas", isOn: $s.muteMeetingMicWhileDictating)
             Toggle("Sons ao começar e acabar", isOn: $s.playSounds)
             Toggle("Repor o clipboard depois de colar", isOn: $s.restoreClipboard)
             Toggle("Abrir ao iniciar sessão", isOn: $launchAtLogin)

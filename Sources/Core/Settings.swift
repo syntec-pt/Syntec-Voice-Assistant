@@ -107,6 +107,7 @@ final class Settings: ObservableObject {
     @Published var barPosition: BarPosition { didSet { d.set(barPosition.rawValue, forKey: "barPosition") } }
     @Published var showMenuBarIcon: Bool { didSet { d.set(showMenuBarIcon, forKey: "showMenuBarIcon") } }
     @Published var microphoneUID: String { didSet { d.set(microphoneUID, forKey: "microphoneUID") } }
+    @Published var muteMeetingMicWhileDictating: Bool { didSet { d.set(muteMeetingMicWhileDictating, forKey: "muteMeetingMicWhileDictating") } }
     @Published var muteWhileDictating: Bool { didSet { d.set(muteWhileDictating, forKey: "muteWhileDictating") } }
     @Published var playSounds: Bool { didSet { d.set(playSounds, forKey: "playSounds") } }
     @Published var keepHistory: Bool { didSet { d.set(keepHistory, forKey: "keepHistory") } }
@@ -179,6 +180,7 @@ final class Settings: ObservableObject {
         barPosition = BarPosition(rawValue: s("barPosition", "right")) ?? .right
         showMenuBarIcon = b("showMenuBarIcon", true)
         microphoneUID = s("microphoneUID", "")
+        muteMeetingMicWhileDictating = b("muteMeetingMicWhileDictating", true)
         muteWhileDictating = b("muteWhileDictating", true)
         playSounds = b("playSounds", true)
         keepHistory = b("keepHistory", true)

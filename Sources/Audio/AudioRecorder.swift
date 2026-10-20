@@ -1,17 +1,59 @@
 import AVFoundation
 
 /// Captura o microfone e converte para 16 kHz mono Float32 (o formato que o Whisper espera).
+@MainActor
 protocol DictationRecording: AnyObject {
     var onLevel: ((Float) -> Void)? { get set }
     var sampleCount: Int { get }
-    func start() throws
+    func start() async throws
     func stop() -> [Float]
     func slice(_ range: Range<Int>) -> [Float]
 }
 
 final class AudioRecorder: DictationRecording {
-    static let sampleRate: Double = 16_000
-    private let engine = AVAudioEngine()
+    nonisolated static let sampleRate: Double = 16_000
+    nonisolated init() {}
+    private var session: DictationAudioSession?
+    var onLevel: ((Float) -> Void)?
+    var sampleCount: Int { session?.sampleCount ?? 0 }
+    func slice(_ range: Range<Int>) -> [Float] { session?.slice(range) ?? [] }
+
+    func start() async throws {
+        _ = stop()
+        let session = DictationAudioSession(uid: Settings.shared.microphoneUID)
+        session.onLevel = onLevel
+        self.session = session
+        do {
+            try await session.queue.run {
+                do { try session.start() }
+                catch { session.shutdown(); throw error }
+            }
+        } catch {
+            if self.session === session { self.session = nil }
+            retire(session)
+            throw error
+        }
+    }
+    func stop() -> [Float] {
+        guard let session else { return [] }
+        self.session = nil
+        let samples = session.snapshotAndClose()
+        retire(session)
+        return samples
+    }
+    private func retire(_ session: DictationAudioSession) {
+        // Mesmo se o arranque estiver preso, a UI recebe já o áudio disponível.
+        Task { try? await session.queue.run(alwaysRun: true) { session.shutdown() } }
+    }
+}
+
+private final class DictationAudioSession: @unchecked Sendable {
+    // Criado e libertado exclusivamente na fila desta sessão.
+    private var engine: AVAudioEngine?
+    let queue = AudioOperationQueue("ditado.captura")
+    private var accepting = true
+    private let uid: String
+    init(uid: String) { self.uid = uid }
     private var converter: AVAudioConverter?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioRecorder.sampleRate, channels: 1, interleaved: false)!
     private var samples: [Float] = []
@@ -23,8 +65,10 @@ final class AudioRecorder: DictationRecording {
 
     func start() throws {
         lock.lock(); samples.removeAll(keepingCapacity: true); lock.unlock()
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let engine = AVAudioEngine(); self.engine = engine
         let input = engine.inputNode
-        try MicrophoneDevices.configure(input)
+        try MicrophoneDevices.configure(input, uid: uid)
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0 else { throw NSError(domain: "Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "Nenhum microfone disponível."]) }
         converter = AVAudioConverter(from: inFormat, to: target)
@@ -49,13 +93,16 @@ final class AudioRecorder: DictationRecording {
         return Array(samples[r])
     }
 
-    func stop() -> [Float] {
-        guard isRunning else { return [] }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
+    func snapshotAndClose() -> [Float] {
         lock.lock(); defer { lock.unlock() }
+        accepting = false
         return samples
+    }
+
+    func shutdown() {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        if isRunning { engine?.inputNode.removeTap(onBus: 0) }
+        engine?.stop(); engine = nil; isRunning = false
     }
 
     private func process(_ buffer: AVAudioPCMBuffer) {
@@ -64,7 +111,8 @@ final class AudioRecorder: DictationRecording {
             var sum: Float = 0
             for i in 0..<n { sum += ch[i] * ch[i] }
             let rms = n > 0 ? sqrt(sum / Float(n)) : 0
-            onLevel?(min(1, rms * 12))
+            lock.lock(); let active = accepting; lock.unlock()
+            if active { onLevel?(min(1, rms * 12)) }
         }
         guard let converter else { return }
         let ratio = target.sampleRate / buffer.format.sampleRate
@@ -80,7 +128,7 @@ final class AudioRecorder: DictationRecording {
         }
         guard error == nil, let data = out.floatChannelData?[0] else { return }
         let chunk = Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength)))
-        lock.lock(); samples.append(contentsOf: chunk); lock.unlock()
+        lock.lock(); if accepting { samples.append(contentsOf: chunk) }; lock.unlock()
     }
 }
 

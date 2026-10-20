@@ -85,3 +85,19 @@ enum MeetingDetection {
         return state
     }
 }
+
+/// Relógios da gravação, independentes de rede, transcrição e dos painéis de sugestões.
+enum MeetingAutoFinish {
+    static func reason(now: Date, started: Date, lastSpeech: Date?, lastSpeechBlock: Date?,
+                       absentSince: Date?, detectedApp: String?) -> String? {
+        if now.timeIntervalSince(lastSpeechBlock ?? started) >= 30 * 60 {
+            return "30 min sem blocos com fala"
+        }
+        if detectedApp != nil, let absentSince,
+           now.timeIntervalSince(absentSince) >= 120,
+           now.timeIntervalSince(lastSpeech ?? started) >= 120 {
+            return "app sem microfone e sem fala há 2 min"
+        }
+        return nil
+    }
+}

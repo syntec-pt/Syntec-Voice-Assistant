@@ -8,8 +8,8 @@ final class MeetingFakeCapture: MeetingCapture {
     private let onStart: () throws -> Void
     private let onStop: () -> Void
     init(start: @escaping () throws -> Void, stop: @escaping () -> Void) { onStart = start; onStop = stop }
-    func start(writer: MeetingAudioWriter) throws { self.writer = writer; try onStart() }
-    func stop() { onStop() }
+    func start(writer: MeetingAudioWriter) async throws { self.writer = writer; try onStart() }
+    func stop() async { onStop() }
 }
 
 @MainActor

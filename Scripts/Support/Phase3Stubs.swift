@@ -49,6 +49,7 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     @Published var microphoneUID = ""
     @Published var suggestMeetingReplies = false
+    var muteMeetingMicWhileDictating = true
     var playSounds = false, muteWhileDictating = true, useScreenContext = false, enhanceElectronAX = false
     var fallbackToLocal = false
     var cleanup = CleanupProvider.off, commandProvider = CleanupProvider.off
