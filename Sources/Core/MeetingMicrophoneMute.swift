@@ -57,6 +57,8 @@ enum MeetingMicAX {
         let container: AXUIElement
         let name: String
         let url: String?
+        /// Separador do Meet desligado por AppleScript (fundo da janela, fora da árvore AX).
+        var script: (bundleID: String, url: String)? = nil
     }
     enum MicrophoneState { case on, off }
 
@@ -161,6 +163,13 @@ enum MeetingMicAX {
                         return Target(app: app, container: root, name: name, url: url)
                     }
                 }
+                if name == "Meet", !alreadyOff, let found = MeetingMicScript.run(bundleID: id, mode: "mute", url: nil) {
+                    if found.result == "pressed" {
+                        DiagLog.write("reunião-mic: desligado (Meet, separador de fundo)")
+                        return Target(app: app, container: app, name: name, url: nil, script: (id, found.url))
+                    }
+                    if found.result == "ja" { DiagLog.write("reunião-mic: já estava desligado"); alreadyOff = true }
+                }
                 if !alreadyOff { DiagLog.write("reunião-mic: não encontrado (\(name))") }
             }
         }
@@ -171,6 +180,14 @@ enum MeetingMicAX {
         return nil
     }
     static func restore(_ target: Target) -> Bool {
+        if let script = target.script {
+            guard let found = MeetingMicScript.run(bundleID: script.bundleID, mode: "unmute", url: script.url),
+                  ["pressed", "ja"].contains(found.result) else {
+                DiagLog.write("reunião-mic: não encontrado (Meet, separador de fundo)"); return false
+            }
+            if found.result == "pressed" { DiagLog.write("reunião-mic: religado") }
+            return true
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + 1.25
         if let expected = target.url {
             let url: URL? = attribute(target.container, "AXURL")
@@ -187,5 +204,69 @@ enum MeetingMicAX {
         }
         DiagLog.write("reunião-mic: religado")
         return true
+    }
+}
+
+/// O Chromium só expõe à acessibilidade o separador da frente de cada janela. Para o Meet em fundo,
+/// carrega no botão por JavaScript do próprio browser (pede «Permitir JavaScript de Eventos Apple»).
+enum MeetingMicScript {
+    // Só o botão do próprio microfone: «Desativar o microfone de X» (anfitrião) não pode coincidir.
+    static let javascript = """
+    (() => { if (!/^\\/[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(location.pathname)) return 'nao-meet';
+    const on = /^(turn off microphone|desa?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
+    const off = /^(turn on microphone|a?c?tivar (o )?microfone|rea?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
+    const want = MODE === 'mute' ? on : off, other = MODE === 'mute' ? off : on;
+    const buttons = [...document.querySelectorAll('button[aria-label], [role="button"][aria-label]')];
+    const label = e => e.getAttribute('aria-label').trim();
+    const b = buttons.find(e => want.test(label(e)));
+    if (b) { b.click(); return 'pressed'; }
+    return buttons.some(e => other.test(label(e))) ? 'ja' : 'none'; })()
+    """
+    /// O id tem de ir escrito no script: só assim o AppleScript carrega o dicionário do browser.
+    static func applescript(_ bundleID: String) -> String { """
+    on run argv
+        set js to item 1 of argv
+        set wanted to item 2 of argv
+        tell application id "\(bundleID)"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    set u to URL of t
+                    if u starts with "https://meet.google.com/" and (wanted is "" or u is wanted) then
+                        set r to execute t javascript js
+                        if r is not "nao-meet" and r is not "none" then return r & "|" & u
+                    end if
+                end repeat
+            end repeat
+        end tell
+        return "none|"
+    end run
+    """ }
+    /// Corre fora da thread principal com tempo-limite; nunca ativa o browser.
+    static func run(bundleID: String, mode: String, url: String?) -> (result: String, url: String)? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let process = Process(), out = Pipe(), err = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        let js = "const MODE = '\(mode)';" + javascript
+        process.arguments = ["-e", applescript(bundleID), js, url ?? ""]
+        process.standardOutput = out; process.standardError = err
+        do { try process.run() } catch { DiagLog.write("reunião-mic: osascript falhou"); return nil }
+        let deadline = Date().addingTimeInterval(3)
+        while process.isRunning, Date() < deadline { usleep(20_000) }
+        if process.isRunning { process.terminate(); DiagLog.write("reunião-mic: browser não respondeu"); return nil }
+        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard process.terminationStatus == 0 else {
+            let error = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if error.contains("JavaScript") {
+                DiagLog.write("reunião-mic: ligar «Permitir JavaScript de Eventos Apple» no browser")
+            } else if error.contains("-1743") {
+                DiagLog.write("reunião-mic: sem autorização para controlar o browser (Definições › Privacidade › Automação)")
+            } else {
+                DiagLog.write("reunião-mic: erro no browser \(error.prefix(160))")
+            }
+            return nil
+        }
+        let parts = text.split(separator: "|", maxSplits: 1).map(String.init)
+        return (parts.first ?? "none", parts.count > 1 ? parts[1] : "")
     }
 }

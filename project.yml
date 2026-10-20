@@ -62,11 +62,13 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: O Syntec Voice Assistant usa o microfone para transcrever o que dizes.
         NSAudioCaptureUsageDescription: O Syntec Voice Assistant capta o som do Mac para transcrever as tuas reuniões.
+        NSAppleEventsUsageDescription: O Syntec Voice Assistant desliga o microfone do Google Meet no browser enquanto ditas.
         NSHumanReadableCopyright: Syntec
     entitlements:
       path: Resources/SyntecVoiceAssistant.entitlements
       properties:
         com.apple.security.device.audio-input: true
+        com.apple.security.automation.apple-events: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: agency.syntec.VoiceAssistant

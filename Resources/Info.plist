@@ -28,11 +28,13 @@
 	<string>public.app-category.productivity</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>O Syntec Voice Assistant desliga o microfone do Google Meet no browser enquanto ditas.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>O Syntec Voice Assistant capta o som do Mac para transcrever as tuas reuniões.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Syntec</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>O Syntec Voice Assistant usa o microfone para transcrever o que dizes.</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>O Syntec Voice Assistant capta o som do Mac para transcrever as tuas reuniões.</string>
 </dict>
 </plist>
