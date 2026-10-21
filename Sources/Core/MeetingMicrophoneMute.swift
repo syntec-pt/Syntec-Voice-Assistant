@@ -250,7 +250,8 @@ enum MeetingMicScript {
         dispatchPrecondition(condition: .notOnQueue(.main))
         let process = Process(), out = Pipe(), err = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        let js = "const MODE = '\(mode)';" + javascript
+        // Bloco próprio: um `const` no topo fica na página e a segunda chamada rebentava («missing value»).
+        let js = "{ const MODE = '\(mode)';" + javascript + "}"
         process.arguments = ["-e", applescript(bundleID), js, url ?? ""]
         process.standardOutput = out; process.standardError = err
         do { try process.run() } catch { DiagLog.write("reunião-mic: osascript falhou"); return nil }
