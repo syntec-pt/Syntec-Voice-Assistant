@@ -75,7 +75,7 @@ enum MeetingMicAX {
         return nil
     }
     static func isMeetURL(_ value: String) -> Bool {
-        value.range(of: "^https://meet\\.google\\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#].*)?$", options: .regularExpression) != nil
+        value.range(of: "^https://meet\\.google\\.com/(?:meet/)?[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#].*)?$", options: .regularExpression) != nil
     }
     private static func attribute<T>(_ element: AXUIElement, _ key: String) -> T? {
         var value: CFTypeRef?
@@ -211,8 +211,9 @@ enum MeetingMicAX {
 /// carrega no botão por JavaScript do próprio browser (pede «Permitir JavaScript de Eventos Apple»).
 enum MeetingMicScript {
     // Só o botão do próprio microfone: «Desativar o microfone de X» (anfitrião) não pode coincidir.
+    // O Meet também abre em /meet/xxx-xxxx-xxx (links do calendário).
     static let javascript = """
-    (() => { if (!/^\\/[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(location.pathname)) return 'nao-meet';
+    (() => { if (!/^\\/(meet\\/)?[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(location.pathname)) return 'nao-meet';
     const on = /^(turn off microphone|desa?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const off = /^(turn on microphone|a?c?tivar (o )?microfone|rea?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const want = MODE === 'mute' ? on : off, other = MODE === 'mute' ? off : on;
