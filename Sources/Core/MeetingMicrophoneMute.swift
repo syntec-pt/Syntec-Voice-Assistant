@@ -227,7 +227,15 @@ enum MeetingMicScript {
     return buttons.some(e => other.test(label(e))) ? 'ja' : 'none'; })()
     """
     /// O id tem de ir escrito no script: só assim o AppleScript carrega o dicionário do browser.
+    /// Só corre JavaScript em separadores de chamada: o /home adormecido prende o browser mais de 10 s.
     static func applescript(_ bundleID: String) -> String { """
+    on isCall(u)
+        if (length of u) < 36 then return false
+        set p to text 25 thru -1 of u
+        if p starts with "meet/" then set p to text 6 thru -1 of p
+        if (length of p) < 12 then return false
+        return character 4 of p is "-" and character 9 of p is "-"
+    end isCall
     on run argv
         set js to item 1 of argv
         set wanted to item 2 of argv
@@ -235,7 +243,7 @@ enum MeetingMicScript {
             repeat with w in windows
                 repeat with t in tabs of w
                     set u to URL of t
-                    if u starts with "https://meet.google.com/" and (wanted is "" or u is wanted) then
+                    if u starts with "https://meet.google.com/" and (wanted is "" or u is wanted) and my isCall(u) then
                         set r to execute t javascript js
                         if r is not "nao-meet" and r is not "none" then return r & "|" & u
                     end if
