@@ -163,7 +163,17 @@ enum MeetingMicAX {
                         return Target(app: app, container: root, name: name, url: url)
                     }
                 }
-                if name == "Meet", !alreadyOff, let found = MeetingMicScript.run(bundleID: id, mode: "mute", url: nil) {
+                // Segunda tentativa: às 11:55 de 22/10 falhou uma vez com o botão no sítio.
+                var found = name == "Meet" && !alreadyOff ? MeetingMicScript.run(bundleID: id, mode: "mute", url: nil) : nil
+                if name == "Meet", !alreadyOff, !["pressed", "ja"].contains(found?.result ?? "") {
+                    DiagLog.write("reunião-mic: resposta do browser «\(found?.result ?? "nenhuma")», nova tentativa")
+                    usleep(400_000)
+                    found = MeetingMicScript.run(bundleID: id, mode: "mute", url: nil)
+                    if let found, !["pressed", "ja"].contains(found.result) {
+                        DiagLog.write("reunião-mic: resposta do browser «\(found.result)»")
+                    }
+                }
+                if let found {
                     if found.result == "pressed" {
                         DiagLog.write("reunião-mic: desligado (Meet, separador de fundo)")
                         return Target(app: app, container: app, name: name, url: nil, script: (id, found.url))
@@ -181,9 +191,9 @@ enum MeetingMicAX {
     }
     static func restore(_ target: Target) -> Bool {
         if let script = target.script {
-            guard let found = MeetingMicScript.run(bundleID: script.bundleID, mode: "unmute", url: script.url),
-                  ["pressed", "ja"].contains(found.result) else {
-                DiagLog.write("reunião-mic: não encontrado (Meet, separador de fundo)"); return false
+            let reply = MeetingMicScript.run(bundleID: script.bundleID, mode: "unmute", url: script.url)
+            guard let found = reply, ["pressed", "ja"].contains(found.result) else {
+                DiagLog.write("reunião-mic: não encontrado (Meet, separador de fundo; resposta «\(reply?.result ?? "nenhuma")»)"); return false
             }
             if found.result == "pressed" { DiagLog.write("reunião-mic: religado") }
             return true
@@ -213,7 +223,7 @@ enum MeetingMicScript {
     // Só o botão do próprio microfone: «Desativar o microfone de X» (anfitrião) não pode coincidir.
     // O Meet também abre em /meet/xxx-xxxx-xxx (links do calendário).
     static let javascript = """
-    (() => { if (!/^\\/(meet\\/)?[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(location.pathname)) return 'nao-meet';
+    (() => { try { if (!/^\\/(meet\\/)?[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(location.pathname)) return 'nao-meet';
     const on = /^(turn off microphone|desa?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const off = /^(turn on microphone|a?c?tivar (o )?microfone|rea?c?tivar (o )?microfone)(\\s*\\(.*\\))?$/i;
     const want = MODE === 'mute' ? on : off, other = MODE === 'mute' ? off : on;
@@ -224,7 +234,9 @@ enum MeetingMicScript {
     const label = e => e.getAttribute('aria-label').trim();
     const b = buttons.find(e => want.test(label(e)));
     if (b) { b.click(); return 'pressed'; }
-    return buttons.some(e => other.test(label(e))) ? 'ja' : 'none'; })()
+    if (buttons.some(e => other.test(label(e)))) return 'ja';
+    return 'none: ' + buttons.map(label).filter(l => /micro/i.test(l)).join(' ; ').slice(0, 200);
+    } catch (x) { return 'erro: ' + x; } })()
     """
     /// O id tem de ir escrito no script: só assim o AppleScript carrega o dicionário do browser.
     /// Só corre JavaScript em separadores de chamada: o /home adormecido prende o browser mais de 10 s.
