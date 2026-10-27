@@ -44,7 +44,7 @@ enum MeetingDictationTests {
             let c = MeetingController(store: store, folder: folder, dependencies: dependencies, observeSystem: false)
             await c.start()
             guard let meeting = c.current else { return false }
-            let audio = DictationMeetingAudio(active: { c.isActive }, open: { c.dictationStarted() },
+            let audio = DictationMeetingAudio(active: { c.isActive }, capturing: { c.capturesMacAudio }, open: { c.dictationStarted() },
                 close: { c.dictationEnded() }, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
             now = now.addingTimeInterval(10)
             guard await beginDictation(audio: audio) else { return false }
@@ -77,7 +77,7 @@ enum MeetingDictationTests {
             let gaps = try store.gaps(meeting.id).filter { $0.reason == "Ditado" }
             await c.prepareToQuit()
             guard mutes == 0, gaps.count == 6, gaps.allSatisfy({ $0.end != nil }) else { return false }
-            let idle = DictationMeetingAudio(active: { false }, open: {}, close: {}, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
+            let idle = DictationMeetingAudio(active: { false }, capturing: { false }, open: {}, close: {}, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
             idle.begin(); idle.muteIfAllowed(); idle.end()
             return mutes == 1
         } catch { print("FALHA ditado na reunião: \(error)"); return false }

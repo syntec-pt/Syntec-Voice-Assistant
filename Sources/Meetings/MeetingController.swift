@@ -58,6 +58,10 @@ final class MeetingController: ObservableObject {
 
     private var microphoneObservation: AnyCancellable?
     var isActive: Bool { transitioning || [.recording, .paused, .resuming, .finalizing].contains(state) }
+    /// O ditado só deixa o som do Mac ligado enquanto a reunião o pode captar; a terminar já não capta.
+    var capturesMacAudio: Bool {
+        [.recording, .paused, .resuming].contains(state) || (transitioning && state != .finalizing)
+    }
     var canStart: Bool { !isActive && !summarizing }
     var now: Date { dependencies.now() }
 
@@ -168,7 +172,25 @@ final class MeetingController: ObservableObject {
         if let writer { await writer.finish() }
         await session?.stop()
     }
+    /// Uma peça presa (CoreAudio, análise ao vivo) não pode deixar a reunião eternamente a terminar.
     private func stopSources() async {
+        let race = MeetingStopRace()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in
+                await self.stopSourcesNow()
+                if !race.done { race.done = true; continuation.resume() }
+            }
+            Task { @MainActor in
+                let limit = self.dependencies.stopLimit
+                try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+                if !race.done {
+                    race.done = true; continuation.resume()
+                    DiagLog.write("reunião: paragem das fontes presa há \(Int(limit)) s, a continuar sem ela")
+                }
+            }
+        }
+    }
+    private func stopSourcesNow() async {
         // Desliga ambas antes de esperar pela escrita das caudas.
         for writer in writers.values { writer.seal() }
         await withTaskGroup(of: Void.self) { group in
@@ -386,7 +408,7 @@ final class MeetingController: ObservableObject {
     }
 
     func checkAutoFinish(absentSince: Date?, detectedApp: String?) async {
-        guard state == .recording, !transitioning, let current,
+        guard [.recording, .resuming].contains(state), !transitioning, let current,
               let reason = MeetingAutoFinish.reason(now: now, started: current.startedAt,
                 lastSpeech: lastSpeech, lastSpeechBlock: lastSpeechBlock,
                 absentSince: absentSince, detectedApp: detectedApp) else { return }
@@ -549,3 +571,6 @@ final class MeetingController: ObservableObject {
         DiagLog.write("reunião: \(message)")
     }
 }
+
+/// Quem chega primeiro (paragem ou tempo-limite) liberta a espera; o outro não volta a libertar.
+@MainActor private final class MeetingStopRace { var done = false }

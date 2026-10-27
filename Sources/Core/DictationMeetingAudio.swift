@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class DictationMeetingAudio {
     private let active: @MainActor () -> Bool
+    private let capturing: @MainActor () -> Bool
     private let open: @MainActor () -> Void
     private let close: @MainActor () -> Void
     private let mute: @MainActor () -> Void
@@ -13,13 +14,14 @@ final class DictationMeetingAudio {
     private let meetingMic: MeetingMicrophoneMute?
 
     init(active: @escaping @MainActor () -> Bool = { MeetingController.shared.isActive },
+         capturing: @escaping @MainActor () -> Bool = { MeetingController.shared.capturesMacAudio },
          open: @escaping @MainActor () -> Void = { MeetingController.shared.dictationStarted() },
          close: @escaping @MainActor () -> Void = { MeetingController.shared.dictationEnded() },
          mute: @escaping @MainActor () -> Void = { SystemAudio.mute() },
          restore: @escaping @MainActor () -> Void = { SystemAudio.restore() },
          meetingMic: MeetingMicrophoneMute? = .shared) {
         self.meetingMic = meetingMic
-        self.active = active; self.open = open; self.close = close
+        self.active = active; self.capturing = capturing; self.open = open; self.close = close
         self.mute = mute; self.restore = restore
     }
 
@@ -34,7 +36,7 @@ final class DictationMeetingAudio {
 
     func muteIfAllowed() {
         guard started else { return }
-        guard !active() else {
+        guard !capturing() else {
             DiagLog.write("som: não silenciado (motivo: reunião ativa)"); return
         }
         mute()

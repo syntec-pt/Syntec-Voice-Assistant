@@ -67,6 +67,7 @@ enum Phase5Tests {
         check(await microphoneCoordinator(), "coordenação real sem AX: repetição, fim atrasado e estado prévio")
         check(await autoFinishController(), "fim automático percorre o controlador e gera notas")
         check(await dictation(), "ciclo real: Esc no arranque, resultado atrasado e zero amostras")
+        check(await stuckStop(), "paragem presa não deixa a reunião a terminar e o ditado silencia")
         return ok
     }
 
@@ -147,6 +148,38 @@ enum Phase5Tests {
         func stop() -> [Float] { [] }
         func slice(_ range: Range<Int>) -> [Float] { [] }
     }
+    /// Caso de 26/10: a paragem das fontes nunca voltou e a reunião ficou em `finalizing` para sempre.
+    private static func stuckStop() async -> Bool {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fase5-\(UUID())")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var dependencies = MeetingDependencies()
+            dependencies.startIssue = { nil }; dependencies.stopLimit = 0.2
+            dependencies.liveTranscription = { false }; dependencies.liveRepliesEnabled = { false }
+            dependencies.capture = { _ in StuckCapture() }
+            dependencies.transcribe = { _, _, _ in "" }; dependencies.generateNotes = { _, _ in "" }
+            let c = MeetingController(store: MeetingStore(inMemory: true), folder: folder,
+                dependencies: dependencies, observeSystem: false)
+            await c.start()
+            guard c.state == .recording, c.capturesMacAudio, let meeting = c.current else { return false }
+            var mutes = 0
+            let audio = DictationMeetingAudio(active: { c.isActive }, capturing: { c.capturesMacAudio },
+                open: {}, close: {}, mute: { mutes += 1 }, restore: {}, meetingMic: nil)
+            let finishing = Task { await c.finish() }
+            await settle { c.state == .finalizing }
+            audio.begin(); audio.muteIfAllowed(); audio.end()
+            await finishing.value
+            return mutes == 1 && !c.transitioning && meeting.endedAt != nil
+        } catch { print("FALHA paragem presa: \(error)"); return false }
+    }
+
+    private final class StuckCapture: MeetingCapture {
+        var onInterruption: (() -> Void)?
+        func start(writer: MeetingAudioWriter) async throws {}
+        func stop() async { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+    }
+
     private static func dictation() async -> Bool {
         let s = Settings.shared
         let sounds = s.playSounds, cleanup = s.cleanup, mute = s.muteWhileDictating
@@ -154,7 +187,7 @@ enum Phase5Tests {
         s.playSounds = false; s.cleanup = .off; s.muteWhileDictating = false; TestOverrides.dictionary = []
         defer { s.playSounds = sounds; s.cleanup = cleanup; s.muteWhileDictating = mute; TestOverrides.dictionary = dictionary }
         var opens = 0, closes = 0
-        let audio = DictationMeetingAudio(active: { true }, open: { opens += 1 }, close: { closes += 1 },
+        let audio = DictationMeetingAudio(active: { true }, capturing: { true }, open: { opens += 1 }, close: { closes += 1 },
             mute: {}, restore: {}, meetingMic: nil)
         let recorder = Recorder(); recorder.delayed = true
         let c = DictationController(recorder: recorder, meetingAudio: audio, showOverlay: {}, hideOverlay: {})

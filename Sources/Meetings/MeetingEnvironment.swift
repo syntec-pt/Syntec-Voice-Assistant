@@ -18,6 +18,8 @@ struct MeetingDependencies {
     var wait: (Double) async -> Void = { seconds in
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
+    /// Tempo real máximo para desligar as fontes; não usa `wait`, que os testes adiantam.
+    var stopLimit: Double = 10
     var vocabulary: () -> [String] = {
         let dict = TestOverrides.dictionary ?? DataStore.shared.dictionary().map { (term: $0.term, variants: $0.variants) }
         return dict.map(\.term)
