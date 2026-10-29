@@ -192,10 +192,12 @@ enum MeetingMicAX {
     static func restore(_ target: Target) -> Bool {
         if let script = target.script {
             let reply = MeetingMicScript.run(bundleID: script.bundleID, mode: "unmute", url: script.url)
-            guard let found = reply, ["pressed", "ja"].contains(found.result) else {
+            guard let found = reply, ["pressed", "ja", "forcado"].contains(found.result) else {
                 DiagLog.write("reunião-mic: não encontrado (Meet, separador de fundo; resposta «\(reply?.result ?? "nenhuma")»)"); return false
             }
             if found.result == "pressed" { DiagLog.write("reunião-mic: religado") }
+            if found.result == "forcado" { DiagLog.write("reunião-mic: religado (separador escondido, rótulo por atualizar)") }
+            if found.result == "ja" { DiagLog.write("reunião-mic: já estava ligado") }
             return true
         }
         let deadline = ProcessInfo.processInfo.systemUptime + 1.25
@@ -234,7 +236,11 @@ enum MeetingMicScript {
     const label = e => e.getAttribute('aria-label').trim();
     const b = buttons.find(e => want.test(label(e)));
     if (b) { b.click(); return 'pressed'; }
-    if (buttons.some(e => other.test(label(e)))) return 'ja';
+    const o = buttons.find(e => other.test(label(e)));
+    // Separador escondido sem PiP: o Meet não redesenha e o rótulo fica o de antes do nosso clique.
+    // O botão alterna, por isso no religar carrega na mesma (29/10: dois ditados ficaram calados com «ja»).
+    if (o && MODE === 'unmute' && document.hidden && !pip) { o.click(); return 'forcado'; }
+    if (o) return 'ja';
     return 'none: ' + buttons.map(label).filter(l => /micro/i.test(l)).join(' ; ').slice(0, 200);
     } catch (x) { return 'erro: ' + x; } })()
     """
