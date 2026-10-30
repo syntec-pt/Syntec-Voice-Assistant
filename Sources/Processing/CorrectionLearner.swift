@@ -197,6 +197,8 @@ final class CorrectionLearner {
             // que não se pareça com o que a transcrição ouviu.
             let newName = newRun.count == 1 && right.count >= 3 && right.contains(where: \.isUppercase) && !isKnownWord(right)
             if caseOnly { if right.contains(where: \.isUppercase) { out.append(Correction(wrong: wrong, right: right)) }; continue }
+            // Trocar uma palavra comum ("e" -> "se") estraga todos os ditados seguintes: aconteceu a 27/10, 30 de 50 ditados.
+            if single, commonWords.contains(fw) { continue }
             if newName || (single && (looksAlike || becameName)) { out.append(Correction(wrong: wrong, right: right)) }
             else { doubtful.append(Correction(wrong: wrong, right: right)) }
         }
@@ -205,6 +207,15 @@ final class CorrectionLearner {
         if runs.count > 1, Double(changed) > 0.4 * Double(a.count) { return ([], []) }
         return (out, doubtful)
     }
+
+    /// Palavras curtas e frequentes (já sem acentos nem maiúsculas) que nunca se trocam no dicionário.
+    nonisolated static let commonWords: Set<String> = [
+        "e", "a", "o", "as", "os", "se", "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas",
+        "um", "uma", "que", "ou", "ao", "aos", "por", "para", "pra", "com", "sem", "mas", "me", "te", "lhe",
+        "eu", "tu", "ele", "ela", "ja", "so", "nao", "sim", "isto", "isso", "este", "esta", "esse", "essa",
+        "deste", "desta", "desse", "dessa", "neste", "nesta", "nesse", "nessa", "ha", "foi", "ser", "ter", "mais",
+        "the", "and", "or", "of", "to", "in", "on", "it", "is", "an", "i",
+    ]
 
     nonisolated static func words(_ s: String) -> [String] {
         s.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" && $0 != "'" && $0 != "." })

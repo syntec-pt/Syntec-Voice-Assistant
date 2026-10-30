@@ -60,6 +60,11 @@ enum LearnerTests {
             ok = ok && got == want
             print("\(got == want ? "OK   " : "FALHA") duvidosa: \(x) -> \(y): \(got.map { "\($0.wrong)->\($0.right)" })")
         }
+        // Palavras comuns nunca entram no dicionário (27/10 aprendeu "e" -> "se").
+        let comum = CorrectionLearner.analyze(from: "E a Kauffer, como está?", to: "Se a Kauffer, como está?")
+        let semComum = comum.sure.isEmpty && comum.doubtful.isEmpty
+        ok = ok && semComum
+        print("\(semComum ? "OK   " : "FALHA") palavra comum não se aprende: \(comum)")
         // A caixa do Claude troca \n\n por \n: não é edição.
         let soEspacos = CorrectionLearner.squash("Olá.\n\nTudo bem?") == CorrectionLearner.squash("Olá.\nTudo bem?")
         ok = ok && soEspacos

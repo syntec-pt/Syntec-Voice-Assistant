@@ -253,10 +253,14 @@ struct FlowBar: View {
         case .recording:
             VStack(alignment: .leading, spacing: 8) {
                 if showsLiveText {
-                    // As últimas linhas do que já foi dito, como no ditado do telemóvel.
-                    Text(controller.liveText).font(.sy(12.5)).foregroundStyle(Sy.Night.t1)
-                        .lineLimit(3).truncationMode(.head)
-                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                    // Altura fixa de 3 linhas, presa ao fim enquanto se fala; com o rato por cima dá para subir e ler o resto.
+                    ScrollView(.vertical) {
+                        Text(controller.liveText).font(.sy(12.5)).foregroundStyle(Sy.Night.t1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollIndicators(.automatic)
+                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                    .frame(height: 50)
                 }
                 HStack(spacing: 10) {
                     SyPontoVivo(color: Sy.cobre)
