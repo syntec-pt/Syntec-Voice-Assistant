@@ -282,7 +282,9 @@ final class CorrectionLearner {
     /// seguir o gosto da pessoa: pontuação, palavras que prefere, como organiza listas.
     nonisolated static func keepStyleExample(before: String, after: String) {
         let a = before.trimmingCharacters(in: .whitespacesAndNewlines), b = after.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard a != b, words(a).count >= 4, !b.isEmpty, a.count <= 1500,
+        // Texto escrito a seguir ao colado não é correção (30/10: a mensagem seguinte ficou como exemplo).
+        let wa = words(a).count, wb = words(b).count
+        guard a != b, wa >= 4, !b.isEmpty, a.count <= 1500, wb <= wa + max(3, wa / 5),
               Double(b.count) > 0.5 * Double(a.count), Double(b.count) < 2 * Double(a.count) else { return }
         var list = UserDefaults.standard.array(forKey: styleKey) as? [[String]] ?? []
         list.removeAll { $0.first == a }

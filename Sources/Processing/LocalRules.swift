@@ -125,6 +125,73 @@ enum LocalRules {
         return blocks
     }
 
+    /// Recusa expansão excessiva ou meta-comentário, preservando a transcrição sem alterações.
+    /// Os motivos são códigos fixos: podem ir para o diagnóstico sem expor o ditado.
+    static func guardaLimpeza(transcricao: String, final: String) -> (texto: String, recusado: Bool, motivo: String) {
+        var motivos: [String] = []
+        if final.count * 5 > transcricao.count * 6 { motivos.append("crescimento") }
+        let meta = #"(?im)(?<![\p{L}\p{N}_])(?:texto[ \t]+final|ditado)[ \t]*:|(?<![\p{L}\p{N}_])(?:mantenho|preciso[ \t]+de[ \t]+ver[ \t]+o[ \t]+que|vou[ \t]+manter|aqui[ \t]+está|segue[ \t]+o[ \t]+texto)(?![\p{L}\p{N}_])|^[ \t]*(?:texto[ \t]+final|ditado)(?![\p{L}\p{N}_])"#
+        if final.range(of: meta, options: .regularExpression) != nil { motivos.append("meta_comentario") }
+        return (motivos.isEmpty ? final : transcricao, !motivos.isEmpty, motivos.joined(separator: "+"))
+    }
+
+    /// A limpeza troca às vezes o «e» que a pessoa disse por «ou», «se» ou «mas» ("sete dias e não fazemos" ->
+    /// "sete dias ou não fazemos", 30/10), o que muda o sentido. Volta o «e» da transcrição. Nos 80 ditados de
+    /// 30/10, desfazer todas as trocas de palavras da limpeza estragava mais do que corrigia ("NIF" -> "MIF"),
+    /// por isso só esta fica guardada.
+    static func manterE(original: String, limpo: String) -> (texto: String, desfeitas: Int) {
+        let a = tokens(original), b = tokens(limpo)
+        let n = a.count, m = b.count
+        guard n > 0, m > 0, n * m <= 4_000_000 else { return (limpo, 0) }
+        let ka = a.map { dobrar($0.word) }, kb = b.map { dobrar($0.word) }
+        var l = Array(repeating: Array(repeating: Int32(0), count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                l[i][j] = ka[i] == kb[j] ? l[i + 1][j + 1] + 1 : max(l[i + 1][j], l[i][j + 1])
+            }
+        }
+        // Lacunas entre palavras iguais: (palavras da transcrição, índices das palavras da limpeza).
+        var gaps: [(raw: [String], idx: [Int])] = []
+        var i = 0, j = 0, ga: [String] = [], gb: [Int] = []
+        func flush() { if !ga.isEmpty || !gb.isEmpty { gaps.append((ga, gb)) }; ga = []; gb = [] }
+        while i < n || j < m {
+            if i < n, j < m, ka[i] == kb[j] { flush(); i += 1; j += 1 }
+            else if j < m, i == n || l[i][j + 1] >= l[i + 1][j] { gb.append(j); j += 1 }
+            else { ga.append(a[i].word); i += 1 }
+        }
+        flush()
+        let ns = limpo as NSString
+        var out = limpo, desfeitas = 0
+        // Do fim para o início, para os intervalos ainda valerem.
+        for (raw, idx) in gaps.reversed() {
+            guard raw.count == 1, dobrar(raw[0]) == "e", (1...2).contains(idx.count),
+                  idx.allSatisfy({ ["ou", "se", "mas"].contains(kb[$0]) }) else { continue }
+            desfeitas += 1
+            let span = NSRange(location: b[idx[0]].range.location, length: NSMaxRange(b[idx.last!].range) - b[idx[0]].range.location)
+            var novo = raw.joined(separator: " ")
+            if let f = ns.substring(with: b[idx[0]].range).first, f.isUppercase, let r = novo.first, r.isLowercase {
+                novo = r.uppercased() + novo.dropFirst()
+            }
+            out = (out as NSString).replacingCharacters(in: span, with: novo)
+        }
+        return (out, desfeitas)
+    }
+
+    /// "o João, e o André" -> "o João e o André". Regra de escrita do Rodrigo, em todo o texto colado.
+    static func semVirgulaAntesDeE(_ text: String) -> String {
+        text.replacingOccurrences(of: ",([ \\t]+)e(?=[ \\t])", with: "$1e", options: .regularExpression)
+    }
+
+    private static func tokens(_ s: String) -> [(word: String, range: NSRange)] {
+        let ns = s as NSString
+        let re = try! NSRegularExpression(pattern: "\\[\\[SNIPPET_\\d+\\]\\]|[\\p{L}\\p{N}](?:[\\p{L}\\p{N}'’-]*[\\p{L}\\p{N}])?")
+        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { (ns.substring(with: $0.range), $0.range) }
+    }
+
+    private static func dobrar(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_PT"))
+    }
+
     /// Remove aspas ou blocos de código com que alguns modelos embrulham a resposta.
     static func stripWrapping(_ text: String) -> String {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)

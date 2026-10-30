@@ -343,11 +343,23 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                     }
                 }
                 final = outs.joined(separator: outs.contains { $0.contains("\n") } ? "\n\n" : " ")
+                // Validar a resposta completa antes de expandir snippets. Uma recusa cola a transcrição com as regras locais.
+                let guarda = LocalRules.guardaLimpeza(transcricao: cleanedRaw, final: final)
+                if guarda.recusado {
+                    DiagLog.write("limpeza: recusada motivo=\(guarda.motivo) transcricao=\(cleanedRaw.count) final=\(final.count)")
+                    final = LocalRules.basicCleanup(LocalRules.applyFuzzyTerms(corrected, terms: dict.map(\.term)))
+                    processorName = "regras locais (limpeza recusada: \(guarda.motivo))"
+                } else {
+                    let mantidas = LocalRules.manterE(original: corrected, limpo: final)
+                    if mantidas.desfeitas > 0 { DiagLog.write("limpeza: \(mantidas.desfeitas) «e» trocado(s) pela limpeza, reposto(s)") }
+                    final = mantidas.texto
+                }
                 if failures.count == blocks.count { processorName = "regras locais (falhou: \(failures[0]))" }
                 else if !failures.isEmpty { processorName += " (\(failures.count) de \(blocks.count) blocos sem IA)" }
                 DiagLog.write(String(format: "tempo: limpeza %.2fs em %d bloco(s)", Date().timeIntervalSince(tClean), blocks.count))
                 final = LocalRules.applyDictionary(final, entries: dict)
             }
+            final = LocalRules.semVirgulaAntesDeE(final)
             final = LocalRules.capitalizeStart(final)
             final = LocalRules.restoreSnippets(final, map: snippetMap)
         }

@@ -80,6 +80,23 @@ enum LearnerTests {
             && LocalRules.splitForCleanup(medio, target: 100) == [medio]
         ok = ok && blocos
         print("\(blocos ? "OK   " : "FALHA") limpeza por blocos: \(bl.count) blocos, \(bs.map { $0.split(separator: " ").count })")
+        // A limpeza trocou o «e» que foi dito (30/10): volta o «e»; o resto da limpeza fica.
+        let es: [(String, String, String)] = [
+            ("ou esperamos sete dias e não fazemos nada", "Ou esperamos sete dias ou não fazemos nada.", "Ou esperamos sete dias e não fazemos nada."),
+            ("estás forte. E a calva, como é que tá", "Estás forte. Se a calva, como é que tá?", "Estás forte. E a calva, como é que tá?"),
+            ("no MacBook e mesmo assim o iMac", "No MacBook, mas se mesmo assim o iMac", "No MacBook, e mesmo assim o iMac"),
+            ("o formato e template", "O formato do template.", "O formato do template."),
+            ("isto ou aquilo", "Isto ou aquilo.", "Isto ou aquilo."),
+        ]
+        for (raw, limpo, want) in es {
+            let got = LocalRules.manterE(original: raw, limpo: limpo).texto
+            ok = ok && got == want
+            print("\(got == want ? "OK   " : "FALHA") «e» reposto: \(limpo) -> \(got)")
+        }
+        let virg = LocalRules.semVirgulaAntesDeE("O João, e o André, eu, é isso, e\tela, entre, e ela.")
+        let virgOk = virg == "O João e o André, eu, é isso e\tela, entre e ela."
+        ok = ok && virgOk
+        print("\(virgOk ? "OK   " : "FALHA") sem vírgula antes de «e»: \(virg)")
         print(ok ? "TODOS OS TESTES PASSARAM" : "TESTES A FALHAR")
         return ok
     }
