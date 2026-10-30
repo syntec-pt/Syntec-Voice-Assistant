@@ -17,6 +17,8 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     @Published var level: Float = 0
     @Published private(set) var lastResult: String = ""
     @Published private(set) var lastTimings: String = ""
+    /// O que já se ouviu, transcrito no Mac enquanto se fala. Só se mostra na barra; o texto colado continua a vir da transcrição normal.
+    @Published private(set) var liveText = ""
 
     let hotkeys = HotkeyMonitor()
     private let recorder: any DictationRecording
@@ -41,6 +43,8 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private var chunkTasks: [Task<String, Error>] = []
     private var chunkFailed = false
     private var chunkVocabulary: [String] = []
+    private let liveFeed = LiveFeed()
+    private var liveFinals: [String] = []
 
     var isBusy: Bool { if case .processing = phase { return true }; return false }
 
@@ -53,6 +57,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         recorder.onLevel = { [weak self] l in
             Task { @MainActor in self?.level = l }
         }
+        recorder.onSamples = { [liveFeed] samples in liveFeed.feed(samples) }
     }
 
     func setPhaseForSnapshot(_ p: Phase) { phase = p }
@@ -105,10 +110,12 @@ final class DictationController: ObservableObject, HotkeyDelegate {
                 try await recorder.start()
                 guard self.captureID == id else { return }
                 startChunking()
+                startLive(id: id)
                 watchSamples(id: id, retry: true)
             } catch {
                 guard self.captureID == id else { return }
                 captureID = nil
+                stopLive()
                 _ = recorder.stop()
                 fail("Microfone: \(error.localizedDescription)")
                 hotkeys.reset()
@@ -142,6 +149,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             }
             guard captureID == id else { return }
             captureID = nil
+            stopLive()
             stopChunking(discard: true); _ = recorder.stop()
             hotkeys.reset()
             fail("O microfone não está a enviar som. Tenta outra vez.")
@@ -152,6 +160,41 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         captureID = nil
         captureTask?.cancel(); captureTask = nil
         sampleWatchdog?.cancel(); sampleWatchdog = nil
+        stopLive()
+    }
+
+    // MARK: Texto ao vivo
+
+    /// Reconhecimento da Apple no próprio Mac, só para a barra. Se falhar, o ditado segue sem ele.
+    private func startLive(id: UUID) {
+        liveText = ""; liveFinals = []
+        let session = MeetingLiveTranscriber(onPartial: { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.captureID == id else { return }
+                self.liveText = (self.liveFinals + [text]).joined(separator: " ")
+            }
+        }, onFinal: { [weak self] final in
+            Task { @MainActor in
+                guard let self, self.captureID == id else { return }
+                self.liveFinals.append(final.text)
+                self.liveText = self.liveFinals.joined(separator: " ")
+            }
+        })
+        liveFeed.replace(with: session)
+        let locale = MeetingLiveTranscriber.locale(for: Settings.shared.language)
+        let feed = liveFeed
+        Task {
+            do {
+                try await session.start(locale: locale)
+                // Ditado curto: terminou antes de a sessão abrir.
+                if !feed.isCurrent(session) { await session.stop() }
+            } catch { DiagLog.write("ditado ao vivo: não arrancou: \(error.localizedDescription)") }
+        }
+    }
+
+    private func stopLive() {
+        liveText = ""; liveFinals = []
+        if let old = liveFeed.replace(with: nil) { Task.detached { await old.stop() } }
     }
 
     func cancel() {
@@ -463,5 +506,20 @@ enum Sounds {
     static func play(_ k: Kind) {
         guard Settings.shared.playSounds else { return }
         NSSound(named: k == .start ? "Tink" : "Pop")?.play()
+    }
+}
+
+/// Passa o áudio da thread de áudio para a sessão ao vivo do ditado em curso.
+private final class LiveFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: MeetingLiveTranscriber?
+    @discardableResult func replace(with new: MeetingLiveTranscriber?) -> MeetingLiveTranscriber? {
+        lock.lock(); defer { lock.unlock() }
+        let old = session; session = new; return old
+    }
+    func isCurrent(_ s: MeetingLiveTranscriber) -> Bool { lock.lock(); defer { lock.unlock() }; return session === s }
+    func feed(_ samples: [Float]) {
+        lock.lock(); let s = session; lock.unlock()
+        s?.feed(samples)
     }
 }

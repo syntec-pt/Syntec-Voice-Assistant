@@ -9,7 +9,7 @@ final class OverlayController {
     static let shared = OverlayController()
     private var panel: NSPanel?
     private var size: NSSize {
-        Settings.shared.barPosition.isVertical ? NSSize(width: 520, height: 280) : NSSize(width: 520, height: 64)
+        Settings.shared.barPosition.isVertical ? NSSize(width: 520, height: 280) : NSSize(width: 520, height: 120)
     }
 
     /// Retângulo da cápsula em coordenadas do ecrã, incluindo a posição real do painel.
@@ -145,7 +145,7 @@ struct FlowBar: View {
 
     /// Cápsula em todos os estados, exceto o menu vertical (seria um círculo): aí cantos de 18.
     private var cornerRadius: CGFloat {
-        vertical && look == .menu ? 18 : min(pillSize.width, pillSize.height) / 2
+        (vertical && look == .menu) || showsLiveText ? 18 : min(pillSize.width, pillSize.height) / 2
     }
 
     private var pillSize: CGSize {
@@ -164,7 +164,7 @@ struct FlowBar: View {
         case .reply: return CGSize(width: 240, height: 38)
         case .idle: return CGSize(width: 46, height: 10)
         case .menu: return CGSize(width: controller.lastResult.isEmpty ? 280 : 380, height: 38)
-        case .recording: return CGSize(width: 232, height: 38)
+        case .recording: return showsLiveText ? CGSize(width: 460, height: 104) : CGSize(width: 232, height: 38)
         case .processing: return CGSize(width: 150, height: 38)
         case .message: return CGSize(width: messageWidth, height: 38)
         }
@@ -251,11 +251,20 @@ struct FlowBar: View {
                 Text("OK").font(.sy(10.5, .semibold)).foregroundStyle(Sy.Night.t1)
             }
         case .recording:
-            HStack(spacing: 10) {
-                SyPontoVivo(color: Sy.cobre)
-                Waveform(levels: levels)
-                Text(recordingLabel).font(.sy(12.5, .medium)).foregroundStyle(Sy.Night.t2)
+            VStack(alignment: .leading, spacing: 8) {
+                if showsLiveText {
+                    // As últimas linhas do que já foi dito, como no ditado do telemóvel.
+                    Text(controller.liveText).font(.sy(12.5)).foregroundStyle(Sy.Night.t1)
+                        .lineLimit(3).truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                }
+                HStack(spacing: 10) {
+                    SyPontoVivo(color: Sy.cobre)
+                    Waveform(levels: levels)
+                    Text(recordingLabel).font(.sy(12.5, .medium)).foregroundStyle(Sy.Night.t2)
+                }
             }
+            .padding(.horizontal, showsLiveText ? 16 : 0)
         case .processing:
             HStack(spacing: 9) {
                 PulsingDots()
@@ -291,6 +300,7 @@ struct FlowBar: View {
         }
         return ""
     }
+    private var showsLiveText: Bool { look == .recording && !vertical && !controller.liveText.isEmpty }
     private var isFailure: Bool { if case .failed = controller.phase { return true }; return false }
     private var messageText: String {
         switch controller.phase { case .done(let m): return m; case .failed(let m): return m; default: return "" }

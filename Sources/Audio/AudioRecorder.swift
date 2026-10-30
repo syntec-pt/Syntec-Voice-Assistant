@@ -4,10 +4,16 @@ import AVFoundation
 @MainActor
 protocol DictationRecording: AnyObject {
     var onLevel: ((Float) -> Void)? { get set }
+    /// Áudio novo a 16 kHz mono, chamado na thread de áudio (para o texto ao vivo na barra).
+    var onSamples: (([Float]) -> Void)? { get set }
     var sampleCount: Int { get }
     func start() async throws
     func stop() -> [Float]
     func slice(_ range: Range<Int>) -> [Float]
+}
+
+extension DictationRecording {
+    var onSamples: (([Float]) -> Void)? { get { nil } set {} }
 }
 
 final class AudioRecorder: DictationRecording {
@@ -15,6 +21,7 @@ final class AudioRecorder: DictationRecording {
     nonisolated init() {}
     private var session: DictationAudioSession?
     var onLevel: ((Float) -> Void)?
+    var onSamples: (([Float]) -> Void)?
     var sampleCount: Int { session?.sampleCount ?? 0 }
     func slice(_ range: Range<Int>) -> [Float] { session?.slice(range) ?? [] }
 
@@ -22,6 +29,7 @@ final class AudioRecorder: DictationRecording {
         _ = stop()
         let session = DictationAudioSession(uid: Settings.shared.microphoneUID)
         session.onLevel = onLevel
+        session.onSamples = onSamples
         self.session = session
         do {
             try await session.queue.run {
@@ -62,6 +70,7 @@ private final class DictationAudioSession: @unchecked Sendable {
 
     /// Nível de 0 a 1, chamado na thread de áudio.
     var onLevel: ((Float) -> Void)?
+    var onSamples: (([Float]) -> Void)?
 
     func start() throws {
         lock.lock(); samples.removeAll(keepingCapacity: true); lock.unlock()
@@ -128,7 +137,8 @@ private final class DictationAudioSession: @unchecked Sendable {
         }
         guard error == nil, let data = out.floatChannelData?[0] else { return }
         let chunk = Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength)))
-        lock.lock(); if accepting { samples.append(contentsOf: chunk) }; lock.unlock()
+        lock.lock(); let active = accepting; if active { samples.append(contentsOf: chunk) }; lock.unlock()
+        if active { onSamples?(chunk) }
     }
 }
 
