@@ -20,9 +20,11 @@ final class MeetingLiveTranscriber: @unchecked Sendable {
     private var results: Task<Void, Never>?
     private let onPartial: (String) -> Void
     private let onFinal: (Final) -> Void
+    private let fast: Bool
 
-    init(onPartial: @escaping (String) -> Void, onFinal: @escaping (Final) -> Void) {
-        self.onPartial = onPartial; self.onFinal = onFinal
+    /// `fast`: palavras a cada segundo. Sem isto, num ditado curto nada chega antes do fim (medido a 30/10: 1.º texto aos 8,8 s).
+    init(fast: Bool = false, onPartial: @escaping (String) -> Void, onFinal: @escaping (Final) -> Void) {
+        self.fast = fast; self.onPartial = onPartial; self.onFinal = onFinal
     }
 
     static func locale(for language: DictationLanguage) -> Locale {
@@ -32,7 +34,7 @@ final class MeetingLiveTranscriber: @unchecked Sendable {
     /// Prepara o modelo do idioma (descarrega-o na primeira vez) e abre a sessão.
     func start(locale: Locale) async throws {
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                                            reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
+                                            reportingOptions: fast ? [.volatileResults, .fastResults] : [.volatileResults], attributeOptions: [.audioTimeRange])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
         }

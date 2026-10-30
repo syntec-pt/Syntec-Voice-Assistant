@@ -168,7 +168,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     /// Reconhecimento da Apple no próprio Mac, só para a barra. Se falhar, o ditado segue sem ele.
     private func startLive(id: UUID) {
         liveText = ""; liveFinals = []
-        let session = MeetingLiveTranscriber(onPartial: { [weak self] text in
+        let session = MeetingLiveTranscriber(fast: true, onPartial: { [weak self] text in
             Task { @MainActor in
                 guard let self, self.captureID == id else { return }
                 self.liveText = (self.liveFinals + [text]).joined(separator: " ")
@@ -187,7 +187,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
             do {
                 try await session.start(locale: locale)
                 // Ditado curto: terminou antes de a sessão abrir.
-                if !feed.isCurrent(session) { await session.stop() }
+                if !feed.isCurrent(session) { await session.stop() } else { DiagLog.write("ditado ao vivo: a ouvir (\(locale.identifier))") }
             } catch { DiagLog.write("ditado ao vivo: não arrancou: \(error.localizedDescription)") }
         }
     }
