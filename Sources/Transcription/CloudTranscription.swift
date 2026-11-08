@@ -68,7 +68,8 @@ struct OpenRouterTranscription: TranscriptionEngine {
         let terms = Array(vocabulary.filter { !$0.isEmpty && $0.count <= 100 }.prefix(100))
         if !terms.isEmpty && !noKeyterms.contains(model) {
             do { return try await dedicated(model, samples, language, keyterms: terms) }
-            catch let e as EngineError where e.message.contains("400") {
+            // Só um 400 que fala do vocabulário desliga o vocabulário; um 400 por outra razão (áudio, fornecedor) não.
+            catch let e as EngineError where e.message.contains("400") && e.message.lowercased().contains("keyterm") {
                 UserDefaults.standard.set(Array(noKeyterms.union([model])), forKey: "modelsWithoutKeyterms")
                 DiagLog.write("transcrição: \(model) não aceita vocabulário, a repetir sem ele")
             }

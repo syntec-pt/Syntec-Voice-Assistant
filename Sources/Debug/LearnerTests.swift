@@ -65,6 +65,23 @@ enum LearnerTests {
         let semComum = comum.sure.isEmpty && comum.doubtful.isEmpty
         ok = ok && semComum
         print("\(semComum ? "OK   " : "FALHA") palavra comum não se aprende: \(comum)")
+        // Palavras da língua trocadas por outras parecidas nunca se aprendem (auditoria de 08/11).
+        let reais: [(String, String)] = [
+            ("Nós podemos manter assim mesmo.", "Nós podermos manter assim mem."),
+            ("Pode acontecer amanhã.", "Pode aconteceu amanhã."),
+            ("Garanto que sim.", "Garante que sim."),
+            ("Estudo isto amanhã.", "tudo isto amanhã."),
+            ("A entrada está feita.", "A entrave está feita."),
+        ]
+        for (x, y) in reais {
+            let r = CorrectionLearner.analyze(from: x, to: y, isKnownWord: { _ in true })
+            let pass = r.sure.isEmpty && r.doubtful.isEmpty
+            ok = ok && pass
+            print("\(pass ? "OK   " : "FALHA") palavras da língua não se aprendem: \(x) -> \(y): \(r)")
+        }
+        let memReal = CorrectionLearner.analyze(from: "Faz isso mesmo.", to: "Faz isso mem.", isKnownWord: { $0 != "mem" })
+        ok = ok && memReal.sure.isEmpty && memReal.doubtful.isEmpty
+        print("\(memReal.sure.isEmpty && memReal.doubtful.isEmpty ? "OK   " : "FALHA") «mesmo» -> «mem» (palavra desconhecida, minúscula) não se aprende")
         // A caixa do Claude troca \n\n por \n: não é edição.
         let soEspacos = CorrectionLearner.squash("Olá.\n\nTudo bem?") == CorrectionLearner.squash("Olá.\nTudo bem?")
         ok = ok && soEspacos
@@ -97,6 +114,20 @@ enum LearnerTests {
         let virgOk = virg == "O João e o André, eu, é isso e\tela, entre e ela."
         ok = ok && virgOk
         print("\(virgOk ? "OK   " : "FALHA") sem vírgula antes de «e»: \(virg)")
+        // Ditados legítimos que o filtro e as hesitações apagavam (auditoria de 08/11).
+        let filtro: [(String, String)] = [
+            (TranscriptCleaner.clean("Obrigado."), "Obrigado."),
+            (TranscriptCleaner.clean("Vê o [A05] amanhã."), "Vê o [A05] amanhã."),
+            (TranscriptCleaner.clean("[Música]"), ""),
+            (TranscriptCleaner.clean("Thanks for watching!"), ""),
+            (LocalRules.removeFillers("Passo um, reserva"), "Passo um, reserva"),
+            (LocalRules.removeFillers("A resposta é, claramente, sim"), "A resposta é, claramente, sim"),
+            (LocalRules.removeFillers("hmm, vamos lá"), "vamos lá"),
+        ]
+        for (got, want) in filtro {
+            ok = ok && got == want
+            print("\(got == want ? "OK   " : "FALHA") filtro: «\(got)» (esperado «\(want)»)")
+        }
         print(ok ? "TODOS OS TESTES PASSARAM" : "TESTES A FALHAR")
         return ok
     }

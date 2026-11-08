@@ -2,9 +2,10 @@ import Foundation
 
 /// Regras determinísticas, sempre aplicadas (com ou sem IA).
 enum LocalRules {
-    // "um" e "é" são palavras normais em português: só contam como hesitação seguidas de vírgula.
     private static let fillers = ["hum", "humm", "hmm", "hã", "ãã", "éé", "ééé", "ahn", "uh", "erm"]
-    private static let ambiguousFillers = ["um", "é", "ã", "eh"]
+    // Só contam como hesitação seguidas de vírgula. «um,» e «é,» saíram (08/11): «Passo um, reserva» perdia o número
+    // e «A resposta é, claramente, sim» perdia o verbo; a limpeza da IA trata das hesitações a sério.
+    private static let ambiguousFillers = ["ã", "eh"]
 
     /// Limpeza mínima quando a IA está desligada ou falhou.
     static func basicCleanup(_ text: String) -> String {

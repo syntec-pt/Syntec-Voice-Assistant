@@ -13,9 +13,10 @@ struct EngineError: LocalizedError {
 
 enum TranscriptCleaner {
     /// Frases que o Whisper inventa sobre silêncio ou ruído.
+    /// «Obrigado.» e «Thank you.» sozinhos saíram (08/11): são ditados legítimos e o RMS já trava o silêncio.
     private static let hallucinations = [
-        "obrigado.", "obrigada.", "obrigado por assistir", "legendas pela comunidade amara.org",
-        "thank you.", "thanks for watching", "subtitles by the amara.org community", "...",
+        "obrigado por assistir", "legendas pela comunidade amara.org",
+        "thanks for watching", "subtitles by the amara.org community", "...",
         "legendado por", "tchau.", "music", "[música]", "(música)", "[blank_audio]",
     ]
 
@@ -23,7 +24,8 @@ enum TranscriptCleaner {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let low = t.lowercased()
         if hallucinations.contains(where: { low == $0 || (low.hasPrefix($0) && low.count < $0.count + 3) }) { return "" }
-        t = t.replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression)
+        // Só as marcas de ruído entre []: «[A05]» e outros identificadores ficam.
+        t = t.replacingOccurrences(of: "(?i)\\[\\s*(música|music|blank_audio|risos|aplausos|silêncio|inaudível|ruído)\\s*\\]", with: "", options: .regularExpression)
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

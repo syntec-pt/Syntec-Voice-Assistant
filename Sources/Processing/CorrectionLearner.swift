@@ -123,6 +123,18 @@ final class CorrectionLearner {
                 let isError = out.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("ERRO")
                 DiagLog.write("aprender: «\(c.wrong)» -> «\(c.right)» \(isError ? "é erro de transcrição" : "é reescrita, não aprende") (IA)")
                 guard isError else { return }
+                // Troca entre palavras da língua: só entra quando a mesma correção aparece duas vezes.
+                if Self.isRealWordSwap(c) {
+                    let key = c.wrong.lowercased() + "\u{1}" + c.right.lowercased()
+                    var seen = UserDefaults.standard.stringArray(forKey: Self.pendingKey) ?? []
+                    guard seen.contains(key) else {
+                        seen.append(key)
+                        UserDefaults.standard.set(Array(seen.suffix(200)), forKey: Self.pendingKey)
+                        DiagLog.write("aprender: «\(c.wrong)» -> «\(c.right)» fica à espera de se repetir (palavras da língua)")
+                        return
+                    }
+                    UserDefaults.standard.set(seen.filter { $0 != key }, forKey: Self.pendingKey)
+                }
                 Self.save([c])
                 DictationController.shared.notify("Aprendido: " + c.right)
             } catch {
@@ -199,6 +211,11 @@ final class CorrectionLearner {
             if caseOnly { if right.contains(where: \.isUppercase) { out.append(Correction(wrong: wrong, right: right)) }; continue }
             // Trocar uma palavra comum ("e" -> "se") estraga todos os ditados seguintes: aconteceu a 27/10, 30 de 50 ditados.
             if single, commonWords.contains(fw) { continue }
+            // Palavra que existe trocada por outra da língua ("mesmo" -> "mem", "podemos" -> "podermos",
+            // "acontecer" -> "aconteceu"): aplicada a todos os ditados estraga frases certas (auditoria de 08/11).
+            let realWords = !newName && oldRun.allSatisfy(isKnownWord)
+                && (newRun.allSatisfy(isKnownWord) || !right.contains(where: \.isUppercase))
+            if realWords && looksAlike { continue }
             if newName || (single && (looksAlike || becameName)) { out.append(Correction(wrong: wrong, right: right)) }
             else { doubtful.append(Correction(wrong: wrong, right: right)) }
         }
@@ -261,6 +278,13 @@ final class CorrectionLearner {
             prev = cur
         }
         return 1 - Double(prev[b.count]) / Double(max(a.count, b.count))
+    }
+
+    nonisolated static let pendingKey = "learnerPendingSwaps"
+
+    /// As duas versões são palavras da língua (não há nome nem marca a aprender).
+    static func isRealWordSwap(_ c: Correction) -> Bool {
+        words(c.wrong).allSatisfy(isKnownWord) && (words(c.right).allSatisfy(isKnownWord) || !c.right.contains(where: \.isUppercase))
     }
 
     /// Palavra conhecida em português ou inglês, pelo corretor do macOS.
