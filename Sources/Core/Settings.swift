@@ -128,8 +128,6 @@ final class Settings: ObservableObject {
     @Published var openRouterTranscribeProvider: String { didSet { d.set(openRouterTranscribeProvider, forKey: "openRouterTranscribeProvider") } }
     @Published var openRouterTranscribeModel: String { didSet { d.set(openRouterTranscribeModel, forKey: "openRouterTranscribeModel") } }
     @Published var openAIChatModel: String { didSet { d.set(openAIChatModel, forKey: "openAIChatModel") } }
-    @Published var suggestMeetingReplies: Bool { didSet { d.set(suggestMeetingReplies, forKey: "suggestMeetingReplies") } }
-    @Published var detectMeetings: Bool { didSet { d.set(detectMeetings, forKey: "detectMeetings") } }
     @Published var onboardingDone: Bool { didSet { d.set(onboardingDone, forKey: "onboardingDone") } }
 
     private init() {
@@ -200,8 +198,6 @@ final class Settings: ObservableObject {
         openRouterCommandModel = s("openRouterCommandModel", "anthropic/claude-haiku-5.5")
         openRouterTranscribeProvider = s("openRouterTranscribeProvider", "groq")
         openRouterTranscribeModel = s("openRouterTranscribeModel", "openai/whisper-large-v3-turbo")
-        suggestMeetingReplies = b("suggestMeetingReplies", false)
-        detectMeetings = b("detectMeetings", true)
         onboardingDone = b("onboardingDone", false)
     }
 

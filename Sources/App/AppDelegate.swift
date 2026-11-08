@@ -20,8 +20,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DataStore.shared.importSnippetsFile()
         DataStore.shared.importStyleFile()
         AudioArchive.prune()
-        _ = MeetingController.shared
-        MeetingDetector.shared.start()
         refreshLoginRegistration()
         AudioArchive.prewarmEncoder()
         // Ficheiros de importação (do MCP ou à mão) entram sem reiniciar; os áudios velhos saem de hora a hora.
@@ -85,10 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let meeting = MeetingController.shared
-        guard meeting.transitioning || meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming else { return .terminateNow }
-        Task { await meeting.prepareToQuit(); sender.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -160,13 +155,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case .recording = controller.phase { recording = true }
         menu.addItem(item(recording ? "Parar ditado" : "Iniciar ditado", #selector(toggleDictation)))
         menu.addItem(item("Mostrar notas", #selector(openNotes)))
-        menu.addItem(item("Reuniões…", #selector(openMeetings)))
-        let meeting = MeetingController.shared
-        if meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming {
-            menu.addItem(item("Terminar reunião", #selector(finishMeeting)))
-        } else if meeting.canStart {
-            menu.addItem(item("Iniciar reunião", #selector(startMeeting)))
-        }
         let copy = item("Copiar último ditado", controller.lastResult.isEmpty ? nil : #selector(copyLast))
         menu.addItem(copy) // desativado (não escondido) quando ainda não há ditado
         if controller.canRetry { menu.addItem(item("Tentar outra vez o ditado que falhou", #selector(retryLast))) }
@@ -273,9 +261,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func togglePause() { controller.hotkeys.paused.toggle() }
     @objc private func openSettingsAction() { openSettings() }
-    @objc private func openMeetings() { SettingsNavigation.shared.section = .meetings; openSettings() }
-    @objc private func startMeeting() { openMeetings(); Task { await MeetingController.shared.start() } }
-    @objc private func finishMeeting() { openMeetings(); Task { await MeetingController.shared.finish() } }
     @objc private func openNotes() { NotesWindow.shared.show() }
     @objc private func openHistory() { SettingsNavigation.shared.section = .history; openSettings() }
     @objc private func openAudios() { SettingsNavigation.shared.section = .audios; openSettings() }

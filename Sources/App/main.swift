@@ -10,19 +10,12 @@ if CommandLine.arguments.contains("--test-statusicon") {
 } else if CommandLine.arguments.contains("--print-settings") {
     SettingsDump.run()
     exit(0)
-} else if CommandLine.arguments.contains("--test-meeting") {
-    let coreOK = MeetingTests.run()
+} else if CommandLine.arguments.contains("--test-dictation") {
     let microphoneOK = MicrophoneTests.run()
-    let storeOK = MainActor.assumeIsolated { MeetingStoreTests.run() }
     MainActor.assumeIsolated {
         _ = Task { @MainActor in
-            let audioOK = await MeetingAudioTests.run()
-            let lifecycleOK = await MeetingLifecycleTests.run()
-            let echoOK = await MeetingEchoTests.run(folder: FileManager.default.temporaryDirectory)
-            let repliesOK = await MeetingReplyTests.run()
-            let notesOK = await MeetingNotesTests.run()
-            let phase5OK = await Phase5Tests.run()
-            exit(coreOK && microphoneOK && storeOK && audioOK && lifecycleOK && repliesOK && echoOK && notesOK && phase5OK ? 0 : 1)
+            let audioOK = await DictationAudioTests.run()
+            exit(microphoneOK && audioOK ? 0 : 1)
         }
     }
     RunLoop.main.run()

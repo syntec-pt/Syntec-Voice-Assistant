@@ -120,7 +120,7 @@ enum MeetingMicAX {
         let deadline = ProcessInfo.processInfo.systemUptime + 1.25
         var foundApp = false
         // Só procura numa app que esteja a usar o microfone: sem chamada, não liga a acessibilidade do Chrome.
-        let inputs = try? MeetingAudioProcesses.inputBundleIDs()
+        let inputs = try? AudioInputProcesses.inputBundleIDs()
         // Browsers Chromium: mesma árvore AX do Meet e áudio num helper com o mesmo prefixo.
         let targets = [("us.zoom.xos", "Zoom"), ("com.google.Chrome", "Meet"), ("com.brave.Browser", "Meet"),
                        ("company.thebrowser.Browser", "Meet"), ("com.microsoft.edgemac", "Meet")]

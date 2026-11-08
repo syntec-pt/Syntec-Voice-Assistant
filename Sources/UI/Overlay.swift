@@ -122,7 +122,6 @@ final class OverlayController {
 struct FlowBar: View {
     @EnvironmentObject var controller: DictationController
     @ObservedObject private var settings = Settings.shared
-    @ObservedObject private var meeting = MeetingController.shared
     @EnvironmentObject var bar: OverlayController.Model
     @State private var previewHover: Bool
     @State private var levels: [CGFloat] = Array(repeating: 0.05, count: 22)
@@ -130,14 +129,14 @@ struct FlowBar: View {
     init(previewHover: Bool = false) { _previewHover = State(initialValue: previewHover) }
     private var hovering: Bool { bar.hovering || previewHover }
 
-    private enum Look: Equatable { case idle, menu, recording, processing, message, reply }
+    private enum Look: Equatable { case idle, menu, recording, processing, message }
 
     private var look: Look {
         switch controller.phase {
         case .recording: return .recording
         case .processing: return .processing
         case .done, .failed: return .message
-        case .idle: return meeting.replyThinking ? .reply : hovering ? .menu : .idle
+        case .idle: return hovering ? .menu : .idle
         }
     }
 
@@ -149,10 +148,8 @@ struct FlowBar: View {
     }
 
     private var pillSize: CGSize {
-        if look == .reply { return CGSize(width: 240, height: 38) }
         if vertical {
             switch look {
-            case .reply: return CGSize(width: 240, height: 38)
             case .idle: return CGSize(width: 10, height: 46)
             case .menu: return CGSize(width: 124, height: controller.lastResult.isEmpty ? 112 : 142)
             case .recording: return CGSize(width: 38, height: 150)
@@ -161,9 +158,8 @@ struct FlowBar: View {
             }
         }
         switch look {
-        case .reply: return CGSize(width: 240, height: 38)
         case .idle: return CGSize(width: 46, height: 10)
-        case .menu: return CGSize(width: controller.lastResult.isEmpty ? 280 : 380, height: 38)
+        case .menu: return CGSize(width: controller.lastResult.isEmpty ? 260 : 360, height: 38)
         case .recording: return showsLiveText ? CGSize(width: 460, height: 104) : CGSize(width: 232, height: 38)
         case .processing: return CGSize(width: 150, height: 38)
         case .message: return CGSize(width: messageWidth, height: 38)
@@ -219,23 +215,12 @@ struct FlowBar: View {
 
     @ViewBuilder private var content: some View {
         switch look {
-        case .reply:
-            HStack(spacing: 9) {
-                PulsingDots()
-                Text("A pensar numa resposta…").font(.sy(12.5, .medium)).foregroundStyle(Sy.Night.t2)
-            }
         case .idle:
             EmptyView()
         case .menu:
             let buttons = Group {
                 BarButton("Ditar") { controller.begin(mode: .handsFree) }
-                BarButton(meeting.state == .recording || meeting.state == .paused || meeting.state == .resuming ? "Terminar" : "Reunião") {
-                    let m = MeetingController.shared
-                    let live = m.state == .recording || m.state == .paused || m.state == .resuming
-                    SettingsNavigation.shared.section = .meetings
-                    (NSApp.delegate as? AppDelegate)?.openSettings()
-                    Task { if live { await m.finish() } else { await m.start() } }
-                }
+                BarButton("Notas") { NotesWindow.shared.show() }
                 if !controller.lastResult.isEmpty { BarButton("Colar último") { TextInserter.paste(controller.lastResult) } }
                 BarButton("Definições") { (NSApp.delegate as? AppDelegate)?.openSettings() }
             }
@@ -288,7 +273,6 @@ struct FlowBar: View {
     }
 
     private var accessibilityText: String {
-        if look == .reply { return "A pensar numa resposta…" }
         switch controller.phase {
         case .idle: return "Barra de ditado"
         case .recording: return "\(recordingLabel). Clica para terminar."
@@ -385,58 +369,4 @@ struct PulsingDots: View {
         }
         .onAppear { on = true }
     }
-}
-
-/// Sugestão da própria app, junto da barra. Não inicia uma reunião sem uma ação da pessoa.
-@MainActor
-final class MeetingSuggestionPanel {
-    static let shared = MeetingSuggestionPanel()
-    private var panel: NSPanel?
-    func show() {
-        if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 150),
-                styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
-            p.level = .statusBar; p.hidesOnDeactivate = false; p.becomesKeyOnlyIfNeeded = true
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            p.contentView = NSHostingView(rootView: MeetingSuggestionView())
-            panel = p
-        }
-        guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let f = screen.visibleFrame, size = panel.frame.size
-        let origin: NSPoint
-        switch Settings.shared.barPosition {
-        case .bottom: origin = NSPoint(x: f.midX - size.width / 2, y: f.minY + 76)
-        case .top: origin = NSPoint(x: f.midX - size.width / 2, y: f.maxY - size.height - 76)
-        case .left: origin = NSPoint(x: f.minX + 54, y: f.midY - size.height / 2)
-        case .right: origin = NSPoint(x: f.maxX - size.width - 54, y: f.midY - size.height / 2)
-        }
-        panel.setFrameOrigin(origin); panel.orderFrontRegardless()
-    }
-    func hide() { panel?.orderOut(nil) }
-}
-
-private struct MeetingSuggestionView: View {
-    @ObservedObject private var detector = MeetingDetector.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if let prompt = detector.prompt {
-                Text(prompt.title).font(.sy(15, .medium)).foregroundStyle(Sy.Night.t1)
-                HStack {
-                    Button(prompt.isStart ? "Transcrever" : "Terminar") { detector.accept() }
-                        .buttonStyle(SyFilledStyle())
-                    Button(prompt.isStart ? "Agora não" : "Continuar") { detector.dismiss() }
-                        .buttonStyle(SyCapStyle())
-                }
-            }
-        }
-        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Sy.rCartao).fill(Sy.Night.n1))
-        .overlay(RoundedRectangle(cornerRadius: Sy.rCartao).strokeBorder(Sy.Night.l2))
-        .environment(\.colorScheme, .dark)
-    }
-}
-
-private extension MeetingDetection.Prompt {
-    var isStart: Bool { if case .start = self { return true }; return false }
 }

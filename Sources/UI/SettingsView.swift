@@ -6,8 +6,7 @@ import ServiceManagement
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "Geral", engines = "Motores", keys = "Chaves de API", context = "Contexto e estilo",
-         dictionary = "Dicionário", snippets = "Snippets", history = "Histórico", audios = "Áudios", permissions = "Permissões",
-         meetings = "Reuniões"
+         dictionary = "Dicionário", snippets = "Snippets", history = "Histórico", audios = "Áudios", permissions = "Permissões"
     var id: String { rawValue }
 }
 
@@ -24,9 +23,6 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             SySidebar(nav: nav)
-            if nav.section == .meetings {
-                MeetingsView().modelContainer(MeetingStore.shared.container)
-            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     switch nav.section {
@@ -39,7 +35,6 @@ struct SettingsView: View {
                     case .history: HistoryPane()
                     case .audios: AudiosPane()
                     case .permissions: PermissionsPane()
-                    case .meetings: EmptyView()
                     }
                 }
                 .padding(.horizontal, 28).padding(.top, 38).padding(.bottom, 28)
@@ -47,7 +42,6 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollContentBackground(.hidden)
-            }
         }
         .background(Sy.n0)
         .font(.sy(13))
@@ -69,7 +63,6 @@ struct SySidebar: View {
 
     private let groups: [(String, [SettingsSection])] = [
         ("Ditado", [.general, .engines, .context]),
-        ("Reuniões", [.meetings]),
         ("Conteúdo", [.dictionary, .snippets, .history, .audios]),
         ("Sistema", [.keys, .permissions]),
     ]
@@ -715,7 +708,7 @@ struct AudiosPane: View {
     private func reload() {
         let fm = FileManager.default
         files = ((try? fm.contentsOfDirectory(at: AudioArchive.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
-            .filter { ["m4a", "wav"].contains($0.pathExtension) && !$0.lastPathComponent.hasPrefix("reuniao_") }
+            .filter { ["m4a", "wav"].contains($0.pathExtension) }
             .sorted { (Self.date($0) ?? .distantPast) > (Self.date($1) ?? .distantPast) }
     }
 

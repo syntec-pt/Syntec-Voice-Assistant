@@ -22,7 +22,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     let hotkeys = HotkeyMonitor()
     private let recorder: any DictationRecording
-    private let meetingAudio: DictationMeetingAudio
+    private let audioGuard: DictationAudioGuard
     private let showOverlay: @MainActor () -> Void
     private let hideOverlay: @MainActor () -> Void
     private var context: DictationContext?
@@ -48,10 +48,10 @@ final class DictationController: ObservableObject, HotkeyDelegate {
 
     var isBusy: Bool { if case .processing = phase { return true }; return false }
 
-    init(recorder: any DictationRecording = AudioRecorder(), meetingAudio: DictationMeetingAudio? = nil,
+    init(recorder: any DictationRecording = AudioRecorder(), audioGuard: DictationAudioGuard? = nil,
          showOverlay: @escaping @MainActor () -> Void = { OverlayController.shared.show() },
          hideOverlay: @escaping @MainActor () -> Void = { OverlayController.shared.hide() }) {
-        self.recorder = recorder; self.meetingAudio = meetingAudio ?? DictationMeetingAudio()
+        self.recorder = recorder; self.audioGuard = audioGuard ?? DictationAudioGuard()
         self.showOverlay = showOverlay; self.hideOverlay = hideOverlay
         hotkeys.delegate = self
         recorder.onLevel = { [weak self] l in
@@ -100,7 +100,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         contextTask = Task.detached(priority: .userInitiated) {
             ContextReader.capture(readText: s.useScreenContext, enhanceElectron: s.enhanceElectronAX)
         }
-        meetingAudio.begin()
+        audioGuard.begin()
         let id = UUID(); captureID = id
         phase = .recording(mode)
         showOverlay()
@@ -126,7 +126,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         if (mode == .command ? s.commandProvider : s.cleanup) == .appleLocal { AppleLocalProcessor.prewarm() }
         Sounds.play(.start)
         // Silencia depois do som de início, para ele ainda se ouvir.
-        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if self.captureID == id { self.meetingAudio.muteIfAllowed() } } }
+        if s.muteWhileDictating { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { if self.captureID == id { self.audioGuard.muteIfAllowed() } } }
     }
 
     private func watchSamples(id: UUID, retry: Bool) {
@@ -168,20 +168,20 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     /// Reconhecimento da Apple no próprio Mac, só para a barra. Se falhar, o ditado segue sem ele.
     private func startLive(id: UUID) {
         liveText = ""; liveFinals = []
-        let session = MeetingLiveTranscriber(fast: true, onPartial: { [weak self] text in
+        let session = LiveTranscriber(onPartial: { [weak self] text in
             Task { @MainActor in
                 guard let self, self.captureID == id else { return }
                 self.liveText = (self.liveFinals + [text]).joined(separator: " ")
             }
-        }, onFinal: { [weak self] final in
+        }, onFinal: { [weak self] text in
             Task { @MainActor in
                 guard let self, self.captureID == id else { return }
-                self.liveFinals.append(final.text)
+                self.liveFinals.append(text)
                 self.liveText = self.liveFinals.joined(separator: " ")
             }
         })
         liveFeed.replace(with: session)
-        let locale = MeetingLiveTranscriber.locale(for: Settings.shared.language)
+        let locale = LiveTranscriber.locale(for: Settings.shared.language)
         let feed = liveFeed
         Task {
             do {
@@ -202,7 +202,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         closeCapture()
         stopChunking(discard: true)
         _ = recorder.stop()
-        meetingAudio.end()
+        audioGuard.end()
         contextTask?.cancel()
         // Esc durante "a processar": o resultado deixa de ser colado.
         pipelineTask?.cancel(); pipelineTask = nil
@@ -219,7 +219,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
         let samples = recorder.stop()
         level = 0
         hotkeys.reset()
-        meetingAudio.end()
+        audioGuard.end()
         Sounds.play(.stop)
         let audioSeconds = AudioUtils.duration(samples)
         DiagLog.write(String(format: "ditado: fim, %.1f s de áudio, nível %.4f", audioSeconds, AudioUtils.rms(samples)))
@@ -487,7 +487,7 @@ final class DictationController: ObservableObject, HotkeyDelegate {
     private func fail(_ message: String) {
         // Cancelado com Esc: o erro do pedido interrompido não interessa à pessoa.
         if Task.isCancelled { return }
-        meetingAudio.end()
+        audioGuard.end()
         DiagLog.write("ditado: ERRO \(message)")
         phase = .failed(message)
         showOverlay()
@@ -524,12 +524,12 @@ enum Sounds {
 /// Passa o áudio da thread de áudio para a sessão ao vivo do ditado em curso.
 private final class LiveFeed: @unchecked Sendable {
     private let lock = NSLock()
-    private var session: MeetingLiveTranscriber?
-    @discardableResult func replace(with new: MeetingLiveTranscriber?) -> MeetingLiveTranscriber? {
+    private var session: LiveTranscriber?
+    @discardableResult func replace(with new: LiveTranscriber?) -> LiveTranscriber? {
         lock.lock(); defer { lock.unlock() }
         let old = session; session = new; return old
     }
-    func isCurrent(_ s: MeetingLiveTranscriber) -> Bool { lock.lock(); defer { lock.unlock() }; return session === s }
+    func isCurrent(_ s: LiveTranscriber) -> Bool { lock.lock(); defer { lock.unlock() }; return session === s }
     func feed(_ samples: [Float]) {
         lock.lock(); let s = session; lock.unlock()
         s?.feed(samples)

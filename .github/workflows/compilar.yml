@@ -29,7 +29,7 @@ jobs:
           BIN=".build/DerivedData/Build/Products/Release/Syntec Voice Assistant.app/Contents/MacOS/Syntec Voice Assistant"
           "$BIN" --test-learner
           "$BIN" --test-hotkeys
-          "$BIN" --test-meeting
+          "$BIN" --test-dictation
       - name: Empacotar
         run: |
           cd .build/DerivedData/Build/Products/Release

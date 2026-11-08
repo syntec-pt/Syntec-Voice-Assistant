@@ -46,20 +46,13 @@ enum AudioArchive {
     }
 
     /// Apaga os áudios mais antigos do que o prazo.
-    static func prune(folder targetFolder: URL? = nil, store: MeetingStore? = nil, now: Date = .now) {
+    static func prune(folder targetFolder: URL? = nil, now: Date = .now) {
         let hours = max(1, Settings.shared.audioRetentionHours)
         let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
         let fm = FileManager.default
         let files = (try? fm.contentsOfDirectory(at: targetFolder ?? folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
-        // Se a loja não puder ser lida, nenhum áudio de reunião é elegível.
-        let segments = try? (store ?? .shared).allSegments()
         var n = 0
         for u in files {
-            if u.lastPathComponent.hasPrefix("reuniao_"), u.pathExtension == "wav" {
-                guard let segments else { continue }
-                let indexed = segments.filter { $0.audioFile == u.lastPathComponent }
-                guard !indexed.isEmpty, indexed.allSatisfy({ $0.status == "done" }) else { continue }
-            }
             let d = (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             if d < cutoff {
                 do { try fm.removeItem(at: u); n += 1 }
