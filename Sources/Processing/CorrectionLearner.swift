@@ -198,6 +198,8 @@ final class CorrectionLearner {
             guard (1...4).contains(oldRun.count), (1...4).contains(newRun.count) else { continue }
             let wrong = oldRun.joined(separator: " "), right = newRun.joined(separator: " ")
             guard right.count >= 2, wrong != right else { continue }
+            // Números ou pontuação que o ditado não tinha ("parte" -> "parte.535197", 29/11) vêm da caixa, não de um erro de voz.
+            if right.contains(where: { ($0.isNumber || ($0.isPunctuation && !"-'’".contains($0))) && !wrong.contains($0) }) { continue }
             // Acrescentar ou tirar palavras à volta ("Depois" -> "E depois") não é corrigir a grafia.
             let fw = fold(wrong), fr = fold(right)
             if fw != fr, Set(oldRun.map(fold)).isSubset(of: Set(newRun.map(fold))) || Set(newRun.map(fold)).isSubset(of: Set(oldRun.map(fold))) { continue }
@@ -283,8 +285,11 @@ final class CorrectionLearner {
     nonisolated static let pendingKey = "learnerPendingSwaps"
 
     /// As duas versões são palavras da língua (não há nome nem marca a aprender).
-    static func isRealWordSwap(_ c: Correction) -> Bool {
-        words(c.wrong).allSatisfy(isKnownWord) && (words(c.right).allSatisfy(isKnownWord) || !c.right.contains(where: \.isUppercase))
+    static func isRealWordSwap(_ c: Correction) -> Bool { isRealWordSwap(c, isKnownWord: isKnownWord) }
+
+    /// O lado certo com maiúscula («Kauffer») ou desconhecido da língua («hetzner») é um nome: aprende-se à primeira (29/11).
+    nonisolated static func isRealWordSwap(_ c: Correction, isKnownWord: (String) -> Bool) -> Bool {
+        !c.right.contains(where: \.isUppercase) && words(c.wrong).allSatisfy(isKnownWord) && words(c.right).allSatisfy(isKnownWord)
     }
 
     /// Palavra conhecida em português ou inglês, pelo corretor do macOS.

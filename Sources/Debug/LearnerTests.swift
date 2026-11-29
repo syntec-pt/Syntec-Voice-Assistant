@@ -82,6 +82,24 @@ enum LearnerTests {
         let memReal = CorrectionLearner.analyze(from: "Faz isso mesmo.", to: "Faz isso mem.", isKnownWord: { $0 != "mem" })
         ok = ok && memReal.sure.isEmpty && memReal.doubtful.isEmpty
         print("\(memReal.sure.isEmpty && memReal.doubtful.isEmpty ? "OK   " : "FALHA") «mesmo» -> «mem» (palavra desconhecida, minúscula) não se aprende")
+        // Nomes esperavam por uma 2.ª correção (29/11): «Kauffer» com maiúscula e «hetzner» desconhecida aprendem-se à primeira.
+        let conhecidas: (String) -> Bool = { $0 != "hetzner" }
+        let trocas: [(C, Bool)] = [
+            (C(wrong: "Cough", right: "Kauffer"), false),
+            (C(wrong: "headset", right: "hetzner"), false),
+            (C(wrong: "mesmo", right: "mem"), true),
+            (C(wrong: "specs", right: "packs"), true),
+        ]
+        for (c, espera) in trocas {
+            let got = CorrectionLearner.isRealWordSwap(c, isKnownWord: conhecidas)
+            ok = ok && got == espera
+            print("\(got == espera ? "OK   " : "FALHA") «\(c.wrong)» -> «\(c.right)» \(espera ? "espera que se repita" : "aprende à primeira")")
+        }
+        // Números ou pontuação que o ditado não tinha não se aprendem («parte» -> «parte.535197», 29/11).
+        let lixo = CorrectionLearner.analyze(from: "Faz a outra parte amanhã.", to: "Faz a outra parte.535197 amanhã.", isKnownWord: { _ in true })
+        let semLixo = lixo.sure.isEmpty && lixo.doubtful.isEmpty
+        ok = ok && semLixo
+        print("\(semLixo ? "OK   " : "FALHA") «parte» -> «parte.535197» não se aprende: \(lixo)")
         // A caixa do Claude troca \n\n por \n: não é edição.
         let soEspacos = CorrectionLearner.squash("Olá.\n\nTudo bem?") == CorrectionLearner.squash("Olá.\nTudo bem?")
         ok = ok && soEspacos
